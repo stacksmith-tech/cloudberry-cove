@@ -100,6 +100,9 @@ export interface GameStore extends PersistedGameState {
 let activeAdapter: SyncAdapter = defaultSyncAdapter;
 let unsubscribeRemote: (() => void) | null = null;
 let unsubscribeAuth: (() => void) | null = null;
+let activeUserId: string | null = null;
+let inFlightBootstrap: { userId: string; promise: Promise<boolean> } | null = null;
+let sessionEpoch = 0;
 let toastSeq = 1;
 const inFlightCompletions = new Set<string>();
 
@@ -360,73 +363,115 @@ export const useGameStore = create<GameStore>((set, get) => {
     }));
   };
 
-  const bootstrapCloudSession = async (
+  const bootstrapCloudSession = (
     adapter: CloudSyncAdapter,
     session: AuthSessionInfo
   ): Promise<boolean> => {
-    if (unsubscribeRemote) {
-      unsubscribeRemote();
-      unsubscribeRemote = null;
+    // Deduplicate concurrent bootstrap calls for the same user (e.g. signIn + onAuthStateChange)
+    if (inFlightBootstrap && inFlightBootstrap.userId === session.userId) {
+      return inFlightBootstrap.promise;
     }
 
-    const membership = await adapter.fetchRoomMembership(session.userId);
-    if (!membership) {
-      set({
-        authStatus: 'unauthenticated',
-        authError: 'No Cloudberry Cove room is linked to this account yet.',
+    // Already bootstrapped & subscribed for this user
+    const current = get();
+    if (
+      activeUserId === session.userId &&
+      current.authStatus === 'authenticated' &&
+      current.roomId &&
+      unsubscribeRemote
+    ) {
+      return Promise.resolve(true);
+    }
+
+    const epoch = sessionEpoch;
+    const bootstrapPromise = (async (): Promise<boolean> => {
+      const membership = await adapter.fetchRoomMembership(session.userId);
+      if (epoch !== sessionEpoch || activeAdapter !== adapter) {
+        return false;
+      }
+
+      if (!membership) {
+        if (unsubscribeRemote) {
+          unsubscribeRemote();
+          unsubscribeRemote = null;
+        }
+        await adapter.unsubscribeFromRoom();
+        activeUserId = null;
+        set({
+          authStatus: 'unauthenticated',
+          authError: 'No Cloudberry Cove room is linked to this account yet.',
+          userEmail: session.email,
+          roomId: null,
+          realtimeConnected: false,
+          hydrated: true,
+        });
+        return false;
+      }
+
+      const { playerState, quests } = await adapter.hydrateRoom(membership.roomId);
+      if (epoch !== sessionEpoch || activeAdapter !== adapter) {
+        return false;
+      }
+
+      const sanitizedState = playerState
+        ? sanitizePlayerStateFields(playerState as unknown as Record<string, unknown>)
+        : null;
+
+      const urlMode = getViewModeFromUrl();
+      const resolvedViewMode: ViewMode = membership.role === 'partner' ? 'partner' : urlMode;
+      syncUrlToViewMode(resolvedViewMode);
+
+      activeUserId = session.userId;
+      set((prev) => ({
+        ...prev,
+        ...(sanitizedState ?? {}),
+        quests,
+        syncMode: 'supabase',
+        authStatus: 'authenticated',
+        authError: null,
         userEmail: session.email,
-        roomId: null,
-        realtimeConnected: false,
+        roomId: membership.roomId,
+        userRole: membership.role,
+        viewMode: resolvedViewMode,
         hydrated: true,
+      }));
+
+      const nextUnsubscribe = await adapter.subscribeToRoom(membership.roomId, {
+        onQuestUpsert: (quest) => {
+          set((prev) => ({
+            quests: upsertQuestList(prev.quests, quest),
+            updatedAt: Date.now(),
+          }));
+        },
+        onQuestDelete: (questId) => {
+          set((prev) => ({
+            quests: prev.quests.filter((q) => q.id !== questId),
+            updatedAt: Date.now(),
+          }));
+        },
+        onPlayerStateChange: (snapshot) => {
+          applyPlayerStateSnapshot(snapshot);
+        },
+        onConnectionChange: (connected) => {
+          set({ realtimeConnected: connected });
+        },
       });
-      return false;
-    }
 
-    const { playerState, quests } = await adapter.hydrateRoom(membership.roomId);
-    const sanitizedState = playerState
-      ? sanitizePlayerStateFields(playerState as unknown as Record<string, unknown>)
-      : null;
+      if (epoch !== sessionEpoch || activeAdapter !== adapter) {
+        nextUnsubscribe();
+        return false;
+      }
 
-    const urlMode = getViewModeFromUrl();
-    const resolvedViewMode: ViewMode = membership.role === 'partner' ? 'partner' : urlMode;
-    syncUrlToViewMode(resolvedViewMode);
-
-    set((prev) => ({
-      ...prev,
-      ...(sanitizedState ?? {}),
-      quests,
-      syncMode: 'supabase',
-      authStatus: 'authenticated',
-      authError: null,
-      userEmail: session.email,
-      roomId: membership.roomId,
-      userRole: membership.role,
-      viewMode: resolvedViewMode,
-      hydrated: true,
-    }));
-
-    unsubscribeRemote = adapter.subscribeToRoom(membership.roomId, {
-      onQuestUpsert: (quest) => {
-        set((prev) => ({
-          quests: upsertQuestList(prev.quests, quest),
-          updatedAt: Date.now(),
-        }));
-      },
-      onQuestDelete: (questId) => {
-        set((prev) => ({
-          quests: prev.quests.filter((q) => q.id !== questId),
-          updatedAt: Date.now(),
-        }));
-      },
-      onPlayerStateChange: (snapshot) => {
-        applyPlayerStateSnapshot(snapshot);
-      },
-      onConnectionChange: (connected) => {
-        set({ realtimeConnected: connected });
-      },
+      unsubscribeRemote = nextUnsubscribe;
+      return true;
+    })().finally(() => {
+      if (inFlightBootstrap?.promise === bootstrapPromise) {
+        inFlightBootstrap = null;
+      }
     });
 
-    return true;
+    inFlightBootstrap = { userId: session.userId, promise: bootstrapPromise };
+    return bootstrapPromise;
   };
 
   const syncPlayerPatchWithRollback = (
@@ -471,6 +516,9 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     hydrate: async (adapterArg) => {
       const adapter = adapterArg ?? createSyncAdapter();
+      sessionEpoch += 1;
+      inFlightBootstrap = null;
+      activeUserId = null;
       activeAdapter = adapter;
 
       if (unsubscribeRemote) {
@@ -483,6 +531,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       }
 
       if (isCloudSyncAdapter(adapter)) {
+        await adapter.unsubscribeFromRoom();
         set({
           syncMode: 'supabase',
           authStatus: 'loading',
@@ -493,10 +542,14 @@ export const useGameStore = create<GameStore>((set, get) => {
 
         unsubscribeAuth = adapter.onAuthStateChange((session) => {
           if (!session) {
+            sessionEpoch += 1;
+            inFlightBootstrap = null;
+            activeUserId = null;
             if (unsubscribeRemote) {
               unsubscribeRemote();
               unsubscribeRemote = null;
             }
+            void adapter.unsubscribeFromRoom();
             set({
               authStatus: 'unauthenticated',
               userEmail: null,
@@ -505,11 +558,6 @@ export const useGameStore = create<GameStore>((set, get) => {
               realtimeConnected: false,
               hydrated: true,
             });
-            return;
-          }
-
-          const current = get();
-          if (current.authStatus === 'authenticated' && current.roomId && current.userEmail === session.email) {
             return;
           }
 
@@ -621,6 +669,10 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     signOut: async () => {
+      sessionEpoch += 1;
+      inFlightBootstrap = null;
+      activeUserId = null;
+
       if (unsubscribeRemote) {
         unsubscribeRemote();
         unsubscribeRemote = null;
@@ -630,7 +682,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         try {
           await activeAdapter.signOut();
         } catch {
-          // Proceed with local session reset even if network sign-out fails
+          await activeAdapter.unsubscribeFromRoom();
         }
         set({
           authStatus: 'unauthenticated',

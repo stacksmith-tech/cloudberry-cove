@@ -1,4 +1,9 @@
-import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  createClient,
+  type RealtimeChannel,
+  type Session,
+  type SupabaseClient,
+} from '@supabase/supabase-js';
 import type {
   BagItem,
   EquippedOutfit,
@@ -218,6 +223,15 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   readonly name = 'SupabaseAdapter';
   readonly mode = 'supabase' as const;
   private readonly client: SupabaseClient;
+  private channel: RealtimeChannel | null = null;
+  private activeRoomId: string | null = null;
+  private channelSeq = 0;
+  private activeHandlers: RealtimeChangeHandlers | null = null;
+  private activeUnsubscribe: (() => void) | null = null;
+  private subscribePromise: Promise<() => void> | null = null;
+  private subscribingRoomId: string | null = null;
+  private removeChannelPromise: Promise<void> | null = null;
+  private subscribeGeneration = 0;
 
   constructor(url: string, anonKey: string) {
     this.client = createClient(url, anonKey, {
@@ -278,6 +292,7 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   }
 
   async signOut(): Promise<void> {
+    await this.unsubscribeFromRoom();
     const { error } = await this.client.auth.signOut();
     if (error) {
       throw new Error(error.message);
@@ -339,58 +354,153 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     return { playerState, quests };
   }
 
-  // Single Supabase Realtime channel for both quests and player_state
-  subscribeToRoom(roomId: string, handlers: RealtimeChangeHandlers): () => void {
-    const channel = this.client
-      .channel(`room-${roomId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'quests',
-          filter: `room_id=eq.${roomId}`,
-        },
-        (payload) => {
-          if (payload.eventType === 'DELETE') {
-            const oldRow = payload.old as { id?: string } | null;
-            if (oldRow?.id) {
-              handlers.onQuestDelete(oldRow.id);
-            }
-            return;
-          }
+  private async teardownActiveChannel(): Promise<void> {
+    if (this.removeChannelPromise) {
+      await this.removeChannelPromise;
+    }
 
-          if (payload.new && typeof payload.new === 'object') {
-            handlers.onQuestUpsert(mapQuestRow(payload.new as QuestRow));
-          }
-        }
+    const existingChannel = this.channel;
+    const existingHandlers = this.activeHandlers;
+    this.channel = null;
+    this.activeRoomId = null;
+    this.activeUnsubscribe = null;
+    this.activeHandlers = null;
+
+    if (!existingChannel) {
+      return;
+    }
+
+    existingHandlers?.onConnectionChange?.(false);
+
+    const teardown = this.client
+      .removeChannel(existingChannel)
+      .then(
+        () => undefined,
+        () => undefined
       )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'player_state',
-          filter: `room_id=eq.${roomId}`,
-        },
-        (payload) => {
-          if (
-            (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') &&
-            payload.new &&
-            typeof payload.new === 'object'
-          ) {
-            handlers.onPlayerStateChange(mapPlayerStateRow(payload.new as PlayerStateRow));
-          }
+      .finally(() => {
+        if (this.removeChannelPromise === teardown) {
+          this.removeChannelPromise = null;
         }
-      )
-      .subscribe((status) => {
-        handlers.onConnectionChange?.(status === 'SUBSCRIBED');
       });
 
-    return () => {
-      handlers.onConnectionChange?.(false);
-      void this.client.removeChannel(channel);
-    };
+    this.removeChannelPromise = teardown;
+    await teardown;
+  }
+
+  async unsubscribeFromRoom(): Promise<void> {
+    this.subscribeGeneration += 1;
+    await this.teardownActiveChannel();
+  }
+
+  // Single Supabase Realtime channel for both quests and player_state
+  async subscribeToRoom(
+    roomId: string,
+    handlers: RealtimeChangeHandlers
+  ): Promise<() => void> {
+    // Deduplicate concurrent subscribe calls for the same room
+    if (this.subscribePromise && this.subscribingRoomId === roomId) {
+      this.activeHandlers = handlers;
+      return this.subscribePromise;
+    }
+
+    // Deduplicate duplicate subscribe calls when already subscribed to this room
+    if (!this.subscribePromise && this.channel && this.activeRoomId === roomId && this.activeUnsubscribe) {
+      this.activeHandlers = handlers;
+      return this.activeUnsubscribe;
+    }
+
+    const generation = ++this.subscribeGeneration;
+    const previousSubscribe = this.subscribePromise;
+    this.subscribingRoomId = roomId;
+
+    const runSubscribe = (async (): Promise<() => void> => {
+      if (previousSubscribe) {
+        await previousSubscribe.catch(() => undefined);
+      }
+
+      // Always tear down any existing channel before creating a new one
+      await this.teardownActiveChannel();
+
+      // Abort cleanly if superseded by a newer subscribe or an explicit unsubscribe/signOut
+      if (generation !== this.subscribeGeneration) {
+        return () => {};
+      }
+
+      this.activeHandlers = handlers;
+      const channelName = `room-${roomId}-${++this.channelSeq}`;
+      const channel = this.client
+        .channel(channelName)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'quests',
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (this.channel !== channel) return;
+            if (payload.eventType === 'DELETE') {
+              const oldRow = payload.old as { id?: string } | null;
+              if (oldRow?.id) {
+                this.activeHandlers?.onQuestDelete(oldRow.id);
+              }
+              return;
+            }
+
+            if (payload.new && typeof payload.new === 'object') {
+              this.activeHandlers?.onQuestUpsert(mapQuestRow(payload.new as QuestRow));
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'player_state',
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (this.channel !== channel) return;
+            if (
+              (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') &&
+              payload.new &&
+              typeof payload.new === 'object'
+            ) {
+              this.activeHandlers?.onPlayerStateChange(
+                mapPlayerStateRow(payload.new as PlayerStateRow)
+              );
+            }
+          }
+        );
+
+      this.channel = channel;
+      this.activeRoomId = roomId;
+
+      const unsubscribe = () => {
+        if (this.channel === channel || (this.subscribingRoomId === roomId && generation === this.subscribeGeneration)) {
+          void this.unsubscribeFromRoom();
+        }
+      };
+      this.activeUnsubscribe = unsubscribe;
+
+      channel.subscribe((status) => {
+        if (this.channel !== channel) return;
+        this.activeHandlers?.onConnectionChange?.(status === 'SUBSCRIBED');
+      });
+
+      return unsubscribe;
+    })().finally(() => {
+      if (this.subscribePromise === runSubscribe) {
+        this.subscribePromise = null;
+        this.subscribingRoomId = null;
+      }
+    });
+
+    this.subscribePromise = runSubscribe;
+    return runSubscribe;
   }
 
   // Atomic quest completion RPC (prevents double-claiming rewards)

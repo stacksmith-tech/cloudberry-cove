@@ -83,7 +83,8 @@ export interface CloudSyncAdapter extends SyncAdapter {
     playerState: PlayerStateSnapshot | null;
     quests: Quest[];
   }>;
-  subscribeToRoom(roomId: string, handlers: RealtimeChangeHandlers): () => void;
+  subscribeToRoom(roomId: string, handlers: RealtimeChangeHandlers): Promise<() => void>;
+  unsubscribeFromRoom(): Promise<void>;
   completeQuestAtomic(questId: string): Promise<CompleteQuestResult>;
   insertQuest(roomId: string, quest: Quest): Promise<Quest>;
   insertQuests(roomId: string, quests: Quest[]): Promise<Quest[]>;
