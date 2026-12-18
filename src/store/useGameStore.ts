@@ -1,0 +1,1501 @@
+import { create } from 'zustand';
+import {
+  COLLECTIBLE_POOL,
+  createInitialPersistedState,
+  ISLANDS,
+  MYSTERY_BOXES,
+  OUTFIT_CATALOG,
+  OUTFIT_SETS,
+} from '../data/catalog';
+import {
+  createSyncAdapter,
+  defaultSyncAdapter,
+  isCloudSyncAdapter,
+  isSupabaseConfigured,
+  type AuthSessionInfo,
+  type CloudSyncAdapter,
+  type PlayerStatePatch,
+  type PlayerStateSnapshot,
+  type SyncAdapter,
+} from '../sync';
+import type {
+  AuthStatus,
+  EquippedOutfit,
+  IslandId,
+  MysteryBoxResult,
+  NewQuestInput,
+  OutfitSetId,
+  OutfitSlot,
+  PartnerQuestInput,
+  PersistedGameState,
+  Quest,
+  QuestCategory,
+  QuestUpdatePatch,
+  RewardToast,
+  RoomRole,
+  SyncMode,
+  TabId,
+  ViewMode,
+} from '../types/game';
+
+export interface GameStore extends PersistedGameState {
+  // Phase 3 Sync, Auth & Routing state
+  syncMode: SyncMode;
+  authStatus: AuthStatus;
+  authError: string | null;
+  userEmail: string | null;
+  roomId: string | null;
+  userRole: RoomRole;
+  viewMode: ViewMode;
+  realtimeConnected: boolean;
+
+  // Ephemeral UI & 3D runtime state
+  hydrated: boolean;
+  activeTab: TabId;
+  settingsOpen: boolean;
+  islandPickerOpen: boolean;
+  avatarTarget: [number, number, number];
+  walkMarker: { x: number; z: number; nonce: number } | null;
+  celebrateNonce: number;
+  confettiNonce: number;
+  toast: RewardToast | null;
+
+  // Lifecycle & Auth actions
+  hydrate: (adapter?: SyncAdapter) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<boolean>;
+  signOut: () => Promise<void>;
+  setViewMode: (mode: ViewMode) => void;
+
+  // UI & Settings actions
+  setActiveTab: (tab: TabId) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setIslandPickerOpen: (open: boolean) => void;
+  setAvatarTarget: (target: [number, number, number]) => void;
+  togglePartnerMode: () => void;
+  setPartnerName: (name: string) => void;
+  toggleSound: () => void;
+
+  // Quests & Partner Manager actions
+  completeQuest: (questId: string) => void;
+  passQuest: (questId: string) => void;
+  addQuest: (title: string, category: QuestCategory, partnerOnly?: boolean) => void;
+  addQuests: (items: NewQuestInput[]) => void;
+  addPartnerQuest: (input: PartnerQuestInput) => void;
+  editQuest: (questId: string, patch: QuestUpdatePatch) => void;
+  deleteQuest: (questId: string) => void;
+  sendBonusPearls: (amount: number) => void;
+  restorePassedQuests: () => void;
+
+  // Progression & unlocks
+  selectIsland: (islandId: IslandId) => void;
+  unlockIsland: (islandId: IslandId) => boolean;
+  unlockOutfitPiece: (pieceId: string) => boolean;
+  toggleEquipOutfitPiece: (pieceId: string) => void;
+  equipOutfitSet: (setId: OutfitSetId) => void;
+  openMysteryBox: (boxId: string) => MysteryBoxResult;
+  dismissToast: () => void;
+  resetAllProgress: () => Promise<void>;
+}
+
+let activeAdapter: SyncAdapter = defaultSyncAdapter;
+let unsubscribeRemote: (() => void) | null = null;
+let unsubscribeAuth: (() => void) | null = null;
+let toastSeq = 1;
+const inFlightCompletions = new Set<string>();
+
+const VALID_ISLAND_IDS = new Set<IslandId>(ISLANDS.map((i) => i.id));
+const LEGACY_ISLAND_MAP: Record<string, IslandId> = {
+  'cloudberry-cove': 'cloudberry-cove',
+  'peach-blossom-bay': 'starlight-lagoon',
+  'mint-macaron-meadow': 'matcha-meadow',
+  'starlight-lagoon': 'starlight-lagoon',
+  'matcha-meadow': 'matcha-meadow',
+};
+
+const VALID_PIECE_MAP = new Map(OUTFIT_CATALOG.map((p) => [p.id, p]));
+const LEGACY_OUTFIT_ID_MAP: Record<string, string> = {
+  'hat-berry-beret': 'cloud-post-hat',
+  'top-cream-vest': 'cloud-post-top',
+  'acc-cloud-bow': 'rose-atelier-accessory',
+  'shoes-sky-slippers': 'cloud-post-bottom',
+  'hat-sailor-cap': 'little-sailor-hat',
+  'top-sailor-collar': 'little-sailor-top',
+  'acc-star-pack': 'cloud-post-accessory',
+  'shoes-breeze-boots': 'little-sailor-bottom',
+  'hat-moon-halo': 'sky-prince-hat',
+  'top-lavender-cape': 'sky-prince-top',
+  'acc-fairy-wings': 'sky-prince-accessory',
+  'shoes-twinkle-loafers': 'lullaby-bottom',
+};
+
+const OUTFIT_SLOTS: OutfitSlot[] = ['hat', 'top', 'bottom', 'accessory'];
+
+function createQuestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // RFC 4122 v4 fallback for environments without crypto.randomUUID
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export function getViewModeFromUrl(): ViewMode {
+  if (typeof window === 'undefined') return 'island';
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const hash = window.location.hash;
+  if (pathname === '/partner' || hash === '#/partner') {
+    return 'partner';
+  }
+  return 'island';
+}
+
+function syncUrlToViewMode(mode: ViewMode): void {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  const protocol = window.location.protocol;
+  if (protocol !== 'http:' && protocol !== 'https:') return;
+
+  try {
+    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    const currentHash = window.location.hash;
+
+    if (mode === 'partner') {
+      if (currentPath !== '/partner' || currentHash) {
+        window.history.replaceState(null, '', '/partner');
+      }
+    } else if (currentPath === '/partner' || currentHash === '#/partner') {
+      window.history.replaceState(null, '', '/');
+    }
+  } catch {
+    // Ignore history API restrictions in embedded/sandboxed frames
+  }
+}
+
+function mapIslandId(raw: unknown): IslandId {
+  if (typeof raw !== 'string') return 'cloudberry-cove';
+  if (VALID_ISLAND_IDS.has(raw as IslandId)) return raw as IslandId;
+  return LEGACY_ISLAND_MAP[raw] ?? 'cloudberry-cove';
+}
+
+function mapOutfitPieceId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (VALID_PIECE_MAP.has(raw)) return raw;
+  const mapped = LEGACY_OUTFIT_ID_MAP[raw];
+  return mapped && VALID_PIECE_MAP.has(mapped) ? mapped : null;
+}
+
+function sanitizePlayerStateFields(src: Record<string, unknown>) {
+  const defaults = createInitialPersistedState();
+
+  const rawUnlockedIslands = Array.isArray(src.unlockedIslandIds) ? src.unlockedIslandIds : [];
+  const unlockedIslandSet = new Set<IslandId>(['cloudberry-cove']);
+  for (const id of rawUnlockedIslands) {
+    unlockedIslandSet.add(mapIslandId(id));
+  }
+  const activeIslandCandidate = mapIslandId(src.activeIslandId);
+  const activeIslandId: IslandId = unlockedIslandSet.has(activeIslandCandidate)
+    ? activeIslandCandidate
+    : 'cloudberry-cove';
+
+  const rawUnlockedOutfits = Array.isArray(src.unlockedOutfitIds) ? src.unlockedOutfitIds : [];
+  const unlockedOutfitSet = new Set<string>(['cloud-post-hat', 'cloud-post-top']);
+  for (const id of rawUnlockedOutfits) {
+    const mapped = mapOutfitPieceId(id);
+    if (mapped) unlockedOutfitSet.add(mapped);
+  }
+
+  const rawEquipped =
+    src.equippedOutfit && typeof src.equippedOutfit === 'object'
+      ? (src.equippedOutfit as Record<string, unknown>)
+      : {};
+
+  const equippedOutfit: EquippedOutfit = {
+    hat: null,
+    top: null,
+    bottom: null,
+    accessory: null,
+  };
+
+  for (const slot of OUTFIT_SLOTS) {
+    const rawSlotVal =
+      slot === 'bottom' ? (rawEquipped.bottom ?? rawEquipped.shoes) : rawEquipped[slot];
+    const mappedId = mapOutfitPieceId(rawSlotVal);
+    if (mappedId) {
+      const piece = VALID_PIECE_MAP.get(mappedId);
+      if (piece && piece.slot === slot && unlockedOutfitSet.has(mappedId)) {
+        equippedOutfit[slot] = mappedId;
+      }
+    }
+  }
+
+  const num = (v: unknown, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+
+  return {
+    stars: num(src.stars, defaults.stars),
+    pearls: num(src.pearls, defaults.pearls),
+    level: Math.max(1, num(src.level, defaults.level)),
+    hearts: Math.min(5, num(src.hearts, defaults.hearts)),
+    dailyCycleProgress: Math.max(
+      1,
+      Math.min(3, num(src.dailyCycleProgress, defaults.dailyCycleProgress))
+    ),
+    totalCompleted: num(src.totalCompleted, defaults.totalCompleted),
+    activeIslandId,
+    unlockedIslandIds: Array.from(unlockedIslandSet),
+    unlockedOutfitIds: Array.from(unlockedOutfitSet),
+    equippedOutfit,
+    bagItems: Array.isArray(src.bagItems)
+      ? (src.bagItems as PersistedGameState['bagItems'])
+      : defaults.bagItems,
+    partnerMode: typeof src.partnerMode === 'boolean' ? src.partnerMode : defaults.partnerMode,
+    partnerName:
+      typeof src.partnerName === 'string' && src.partnerName.trim()
+        ? src.partnerName.trim().slice(0, 18)
+        : defaults.partnerName,
+    updatedAt: typeof src.updatedAt === 'number' ? src.updatedAt : Date.now(),
+  };
+}
+
+function migratePersistedState(raw: unknown): PersistedGameState {
+  const defaults = createInitialPersistedState();
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const src = raw as Record<string, unknown>;
+  const fields = sanitizePlayerStateFields(src);
+
+  return {
+    version: 2,
+    ...fields,
+    quests:
+      Array.isArray(src.quests) && src.quests.length > 0
+        ? (src.quests as Quest[])
+        : defaults.quests,
+    soundEnabled:
+      typeof src.soundEnabled === 'boolean' ? src.soundEnabled : defaults.soundEnabled,
+  };
+}
+
+function extractPersisted(state: GameStore): PersistedGameState {
+  return {
+    version: 2,
+    stars: state.stars,
+    pearls: state.pearls,
+    level: state.level,
+    hearts: state.hearts,
+    dailyCycleProgress: state.dailyCycleProgress,
+    totalCompleted: state.totalCompleted,
+    quests: state.quests,
+    activeIslandId: state.activeIslandId,
+    unlockedIslandIds: state.unlockedIslandIds,
+    unlockedOutfitIds: state.unlockedOutfitIds,
+    equippedOutfit: state.equippedOutfit,
+    bagItems: state.bagItems,
+    partnerMode: state.partnerMode,
+    partnerName: state.partnerName,
+    soundEnabled: state.soundEnabled,
+    updatedAt: Date.now(),
+  };
+}
+
+function persistLocal(state: GameStore): void {
+  if (state.syncMode !== 'local') return;
+  void activeAdapter.save(extractPersisted(state));
+}
+
+function getCloudContext(
+  state: GameStore
+): { adapter: CloudSyncAdapter; roomId: string } | null {
+  if (state.syncMode !== 'supabase' || !state.roomId || !isCloudSyncAdapter(activeAdapter)) {
+    return null;
+  }
+  return { adapter: activeAdapter, roomId: state.roomId };
+}
+
+function upsertQuestList(quests: Quest[], incoming: Quest): Quest[] {
+  const idx = quests.findIndex((q) => q.id === incoming.id);
+  if (idx >= 0) {
+    const next = quests.slice();
+    next[idx] = incoming;
+    return next;
+  }
+  return [incoming, ...quests];
+}
+
+function clampReward(value: number, max = 500): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(max, Math.round(value)));
+}
+
+export function getVisibleQuests(quests: Quest[], partnerMode: boolean): Quest[] {
+  return quests.filter((q) => (partnerMode ? true : !q.partnerOnly));
+}
+
+export function getActiveQuest(quests: Quest[], partnerMode: boolean): Quest | null {
+  const visible = getVisibleQuests(quests, partnerMode);
+  const pending = visible.find((q) => !q.completed && !q.passed);
+  if (pending) return pending;
+  const passedOnly = visible.find((q) => !q.completed);
+  return passedOnly ?? null;
+}
+
+const initial = createInitialPersistedState();
+const initialConfiguredSupabase = isSupabaseConfigured();
+
+export const useGameStore = create<GameStore>((set, get) => {
+  const pushToast = (message: string, starsDelta?: number, pearlsDelta?: number): RewardToast => ({
+    id: ++toastSeq,
+    message,
+    starsDelta,
+    pearlsDelta,
+  });
+
+  const applyPlayerStateSnapshot = (snapshot: PlayerStateSnapshot) => {
+    const clean = sanitizePlayerStateFields(snapshot as unknown as Record<string, unknown>);
+    set((prev) => ({
+      ...prev,
+      ...clean,
+    }));
+  };
+
+  const bootstrapCloudSession = async (
+    adapter: CloudSyncAdapter,
+    session: AuthSessionInfo
+  ): Promise<boolean> => {
+    if (unsubscribeRemote) {
+      unsubscribeRemote();
+      unsubscribeRemote = null;
+    }
+
+    const membership = await adapter.fetchRoomMembership(session.userId);
+    if (!membership) {
+      set({
+        authStatus: 'unauthenticated',
+        authError: 'No Cloudberry Cove room is linked to this account yet.',
+        userEmail: session.email,
+        roomId: null,
+        realtimeConnected: false,
+        hydrated: true,
+      });
+      return false;
+    }
+
+    const { playerState, quests } = await adapter.hydrateRoom(membership.roomId);
+    const sanitizedState = playerState
+      ? sanitizePlayerStateFields(playerState as unknown as Record<string, unknown>)
+      : null;
+
+    const urlMode = getViewModeFromUrl();
+    const resolvedViewMode: ViewMode = membership.role === 'partner' ? 'partner' : urlMode;
+    syncUrlToViewMode(resolvedViewMode);
+
+    set((prev) => ({
+      ...prev,
+      ...(sanitizedState ?? {}),
+      quests,
+      syncMode: 'supabase',
+      authStatus: 'authenticated',
+      authError: null,
+      userEmail: session.email,
+      roomId: membership.roomId,
+      userRole: membership.role,
+      viewMode: resolvedViewMode,
+      hydrated: true,
+    }));
+
+    unsubscribeRemote = adapter.subscribeToRoom(membership.roomId, {
+      onQuestUpsert: (quest) => {
+        set((prev) => ({
+          quests: upsertQuestList(prev.quests, quest),
+          updatedAt: Date.now(),
+        }));
+      },
+      onQuestDelete: (questId) => {
+        set((prev) => ({
+          quests: prev.quests.filter((q) => q.id !== questId),
+          updatedAt: Date.now(),
+        }));
+      },
+      onPlayerStateChange: (snapshot) => {
+        applyPlayerStateSnapshot(snapshot);
+      },
+      onConnectionChange: (connected) => {
+        set({ realtimeConnected: connected });
+      },
+    });
+
+    return true;
+  };
+
+  const syncPlayerPatchWithRollback = (
+    patch: PlayerStatePatch,
+    rollbackState: Partial<GameStore>,
+    errorMessage: string
+  ) => {
+    const cloud = getCloudContext(get());
+    if (!cloud) {
+      persistLocal(get());
+      return;
+    }
+
+    void cloud.adapter.updatePlayerState(cloud.roomId, patch).catch(() => {
+      set({
+        ...rollbackState,
+        toast: pushToast(errorMessage),
+      });
+    });
+  };
+
+  return {
+    ...initial,
+    syncMode: initialConfiguredSupabase ? 'supabase' : 'local',
+    authStatus: initialConfiguredSupabase ? 'loading' : 'offline',
+    authError: null,
+    userEmail: null,
+    roomId: null,
+    userRole: 'player',
+    viewMode: getViewModeFromUrl(),
+    realtimeConnected: false,
+
+    hydrated: false,
+    activeTab: 'explore',
+    settingsOpen: false,
+    islandPickerOpen: false,
+    avatarTarget: [0, 0, 1.35],
+    walkMarker: null,
+    celebrateNonce: 0,
+    confettiNonce: 0,
+    toast: null,
+
+    hydrate: async (adapterArg) => {
+      const adapter = adapterArg ?? createSyncAdapter();
+      activeAdapter = adapter;
+
+      if (unsubscribeRemote) {
+        unsubscribeRemote();
+        unsubscribeRemote = null;
+      }
+      if (unsubscribeAuth) {
+        unsubscribeAuth();
+        unsubscribeAuth = null;
+      }
+
+      if (isCloudSyncAdapter(adapter)) {
+        set({
+          syncMode: 'supabase',
+          authStatus: 'loading',
+          authError: null,
+          realtimeConnected: false,
+          viewMode: getViewModeFromUrl(),
+        });
+
+        unsubscribeAuth = adapter.onAuthStateChange((session) => {
+          if (!session) {
+            if (unsubscribeRemote) {
+              unsubscribeRemote();
+              unsubscribeRemote = null;
+            }
+            set({
+              authStatus: 'unauthenticated',
+              userEmail: null,
+              roomId: null,
+              userRole: 'player',
+              realtimeConnected: false,
+              hydrated: true,
+            });
+            return;
+          }
+
+          const current = get();
+          if (current.authStatus === 'authenticated' && current.roomId && current.userEmail === session.email) {
+            return;
+          }
+
+          void bootstrapCloudSession(adapter, session).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : 'Unable to load your island room.';
+            set({
+              authStatus: 'unauthenticated',
+              authError: msg,
+              realtimeConnected: false,
+              hydrated: true,
+            });
+          });
+        });
+
+        try {
+          const session = await adapter.getSession();
+          if (session) {
+            await bootstrapCloudSession(adapter, session);
+          } else {
+            set({
+              authStatus: 'unauthenticated',
+              userEmail: null,
+              roomId: null,
+              realtimeConnected: false,
+              hydrated: true,
+            });
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Could not restore session.';
+          set({
+            authStatus: 'unauthenticated',
+            authError: msg,
+            realtimeConnected: false,
+            hydrated: true,
+          });
+        }
+        return;
+      }
+
+      // Offline LocalAdapter path
+      set({
+        syncMode: 'local',
+        authStatus: 'offline',
+        authError: null,
+        userEmail: null,
+        roomId: null,
+        realtimeConnected: false,
+        viewMode: getViewModeFromUrl(),
+      });
+
+      const loaded = await adapter.load();
+      if (loaded) {
+        const migrated = migratePersistedState(loaded);
+        set((prev) => ({
+          ...prev,
+          ...migrated,
+          hydrated: true,
+        }));
+        if (loaded.version !== 2) {
+          persistLocal(get());
+        }
+      } else {
+        set({ hydrated: true });
+        persistLocal(get());
+      }
+
+      unsubscribeRemote = adapter.subscribe((remote) => {
+        if (remote.updatedAt > get().updatedAt) {
+          const migrated = migratePersistedState(remote);
+          set((prev) => ({ ...prev, ...migrated }));
+        }
+      });
+    },
+
+    signIn: async (email, password) => {
+      if (!isCloudSyncAdapter(activeAdapter)) {
+        set({ authError: 'Supabase is not configured in this environment.' });
+        return false;
+      }
+
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !password) {
+        set({ authError: 'Please enter both your email and password.' });
+        return false;
+      }
+
+      set({ authError: null });
+
+      try {
+        const { session, error } = await activeAdapter.signInWithPassword(cleanEmail, password);
+        if (error || !session) {
+          set({
+            authStatus: 'unauthenticated',
+            authError: error ?? 'Invalid email or password.',
+          });
+          return false;
+        }
+
+        const ok = await bootstrapCloudSession(activeAdapter, session);
+        if (ok) {
+          set({ toast: pushToast('Welcome back to Cloudberry Cove!') });
+        }
+        return ok;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
+        set({ authStatus: 'unauthenticated', authError: msg });
+        return false;
+      }
+    },
+
+    signOut: async () => {
+      if (unsubscribeRemote) {
+        unsubscribeRemote();
+        unsubscribeRemote = null;
+      }
+
+      if (isCloudSyncAdapter(activeAdapter)) {
+        try {
+          await activeAdapter.signOut();
+        } catch {
+          // Proceed with local session reset even if network sign-out fails
+        }
+        set({
+          authStatus: 'unauthenticated',
+          authError: null,
+          userEmail: null,
+          roomId: null,
+          userRole: 'player',
+          realtimeConnected: false,
+          settingsOpen: false,
+          islandPickerOpen: false,
+          toast: pushToast('Signed out cleanly.'),
+        });
+        return;
+      }
+
+      set({
+        settingsOpen: false,
+        toast: pushToast('Running in LocalAdapter offline dev mode.'),
+      });
+    },
+
+    setViewMode: (mode) => {
+      syncUrlToViewMode(mode);
+      set({
+        viewMode: mode,
+        settingsOpen: false,
+        islandPickerOpen: false,
+      });
+    },
+
+    setActiveTab: (tab) =>
+      set({
+        activeTab: tab,
+        islandPickerOpen: false,
+        settingsOpen: false,
+      }),
+
+    setSettingsOpen: (open) =>
+      set({
+        settingsOpen: open,
+        islandPickerOpen: false,
+      }),
+
+    setIslandPickerOpen: (open) =>
+      set({
+        islandPickerOpen: open,
+        settingsOpen: false,
+      }),
+
+    setAvatarTarget: (target) =>
+      set((prev) => ({
+        avatarTarget: target,
+        walkMarker: {
+          x: target[0],
+          z: target[2],
+          nonce: (prev.walkMarker?.nonce ?? 0) + 1,
+        },
+      })),
+
+    togglePartnerMode: () => {
+      const state = get();
+      const nextMode = !state.partnerMode;
+      const rollback = { partnerMode: state.partnerMode, updatedAt: state.updatedAt };
+
+      set({
+        partnerMode: nextMode,
+        updatedAt: Date.now(),
+        toast: pushToast(
+          nextMode
+            ? `Partner Mode on — co-op quests with ${state.partnerName}!`
+            : 'Switched back to Solo Island Mode'
+        ),
+      });
+
+      syncPlayerPatchWithRollback(
+        { partnerMode: nextMode },
+        rollback,
+        'Could not update Partner Mode — restored previous setting.'
+      );
+    },
+
+    setPartnerName: (name) => {
+      const state = get();
+      const trimmed = name.trim().slice(0, 18) || 'Mochi';
+      const rollback = { partnerName: state.partnerName, updatedAt: state.updatedAt };
+
+      set({ partnerName: trimmed, updatedAt: Date.now() });
+
+      syncPlayerPatchWithRollback(
+        { partnerName: trimmed },
+        rollback,
+        'Could not save partner name — please try again.'
+      );
+    },
+
+    toggleSound: () => {
+      set((prev) => ({ soundEnabled: !prev.soundEnabled, updatedAt: Date.now() }));
+      persistLocal(get());
+    },
+
+    completeQuest: (questId) => {
+      if (inFlightCompletions.has(questId)) return;
+
+      const state = get();
+      const target = state.quests.find((q) => q.id === questId);
+      if (!target || target.completed) return;
+
+      inFlightCompletions.add(questId);
+
+      const snapshot = {
+        stars: state.stars,
+        pearls: state.pearls,
+        level: state.level,
+        hearts: state.hearts,
+        dailyCycleProgress: state.dailyCycleProgress,
+        totalCompleted: state.totalCompleted,
+        quests: state.quests,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextHeartsRaw = state.hearts + 1;
+      const leveledUp = nextHeartsRaw >= 5;
+      const nextLevel = leveledUp ? state.level + 1 : state.level;
+      const nextHearts = leveledUp ? 0 : nextHeartsRaw;
+      const levelBonusPearls = leveledUp ? 3 : 0;
+
+      const nextCycleRaw = state.dailyCycleProgress + 1;
+      const cycleComplete = nextCycleRaw > 3;
+      const nextCycleProgress = cycleComplete ? 1 : nextCycleRaw;
+
+      const earnedStars = target.starReward;
+      const earnedPearls = target.pearlReward + levelBonusPearls;
+      const now = Date.now();
+
+      const updatedQuests = state.quests.map((q) =>
+        q.id === questId ? { ...q, completed: true, passed: false, completedAt: now } : q
+      );
+
+      set({
+        stars: state.stars + earnedStars,
+        pearls: state.pearls + earnedPearls,
+        level: nextLevel,
+        hearts: nextHearts,
+        dailyCycleProgress: nextCycleProgress,
+        totalCompleted: state.totalCompleted + 1,
+        quests: updatedQuests,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: now,
+        toast: pushToast(
+          leveledUp ? `Level ${nextLevel}! Cloud-pup is thrilled!` : 'Quest complete!',
+          earnedStars,
+          earnedPearls
+        ),
+      });
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        inFlightCompletions.delete(questId);
+        return;
+      }
+
+      void cloud.adapter
+        .completeQuestAtomic(questId)
+        .then((result) => {
+          set((prev) => {
+            const nextQuests = result.quest
+              ? upsertQuestList(prev.quests, result.quest)
+              : prev.quests;
+            const syncedState = result.playerState
+              ? sanitizePlayerStateFields(
+                  result.playerState as unknown as Record<string, unknown>
+                )
+              : {};
+
+            return {
+              ...prev,
+              ...syncedState,
+              quests: nextQuests,
+              toast: result.alreadyCompleted
+                ? pushToast('Quest was already completed!')
+                : prev.toast,
+            };
+          });
+        })
+        .catch(() => {
+          set({
+            ...snapshot,
+            toast: pushToast('Could not save quest completion — please try again.'),
+          });
+        })
+        .finally(() => {
+          inFlightCompletions.delete(questId);
+        });
+    },
+
+    passQuest: (questId) => {
+      const state = get();
+      const target = state.quests.find((q) => q.id === questId);
+      if (!target || target.completed) return;
+
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+      const visibleUnfinished = getVisibleQuests(state.quests, state.partnerMode).filter(
+        (q) => !q.completed
+      );
+
+      // If passing the last unpassed quest, cycle all passed ones back so the card stays fresh
+      const remainingUnpassed = visibleUnfinished.filter((q) => !q.passed && q.id !== questId);
+      const resetAllPassed = remainingUnpassed.length === 0;
+
+      const updatedQuests = state.quests.map((q) => {
+        if (q.id === questId) {
+          return { ...q, passed: true };
+        }
+        if (resetAllPassed && !q.completed) {
+          return { ...q, passed: false };
+        }
+        return q;
+      });
+
+      // Move passed quest to the end of the array for smooth rotation
+      const passedQuest = updatedQuests.find((q) => q.id === questId);
+      const rotated = passedQuest
+        ? [...updatedQuests.filter((q) => q.id !== questId), passedQuest]
+        : updatedQuests;
+
+      set({
+        quests: rotated,
+        updatedAt: Date.now(),
+        toast: pushToast('Saved for later — here is another cozy quest!'),
+      });
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      const cloudUpdates: Promise<unknown>[] = [
+        cloud.adapter.updateQuest(cloud.roomId, questId, { passed: true }),
+      ];
+      if (resetAllPassed) {
+        for (const q of state.quests) {
+          if (q.id !== questId && !q.completed && q.passed) {
+            cloudUpdates.push(cloud.adapter.updateQuest(cloud.roomId, q.id, { passed: false }));
+          }
+        }
+      }
+
+      void Promise.all(cloudUpdates).catch(() => {
+        set({
+          ...rollback,
+          toast: pushToast('Could not pass quest — restored quest order.'),
+        });
+      });
+    },
+
+    addQuest: (title, category, partnerOnly = false) => {
+      const clean = title.trim();
+      if (!clean) return;
+
+      const state = get();
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+      const now = Date.now();
+      const newQuest: Quest = {
+        id: createQuestId(),
+        title: clean,
+        category,
+        priority: 'normal',
+        pace: 'today',
+        starReward: partnerOnly ? 35 : 30,
+        pearlReward: partnerOnly ? 4 : 3,
+        completed: false,
+        passed: false,
+        partnerOnly,
+        createdBy: state.syncMode === 'supabase' ? state.userRole : 'player',
+        completedAt: null,
+        createdAt: now,
+      };
+
+      set((prev) => ({
+        quests: [newQuest, ...prev.quests],
+        updatedAt: now,
+        toast: pushToast('New cozy quest added!'),
+      }));
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter
+        .insertQuest(cloud.roomId, newQuest)
+        .then((saved) => {
+          set((prev) => ({ quests: upsertQuestList(prev.quests, saved) }));
+        })
+        .catch(() => {
+          set({
+            ...rollback,
+            toast: pushToast('Could not add quest — please try again.'),
+          });
+        });
+    },
+
+    addQuests: (items) => {
+      const state = get();
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+      const now = Date.now();
+      const created: Quest[] = [];
+
+      items.forEach((item, idx) => {
+        const clean = item.title.trim();
+        if (!clean) return;
+        const partnerOnly = Boolean(item.partnerOnly);
+        created.push({
+          id: createQuestId(),
+          title: clean,
+          category: item.category,
+          priority: item.priority ?? 'normal',
+          pace: item.pace ?? 'today',
+          starReward:
+            item.starReward !== undefined
+              ? clampReward(item.starReward)
+              : partnerOnly
+                ? 35
+                : 30,
+          pearlReward:
+            item.pearlReward !== undefined
+              ? clampReward(item.pearlReward)
+              : partnerOnly
+                ? 4
+                : 3,
+          completed: false,
+          passed: false,
+          partnerOnly,
+          createdBy: state.syncMode === 'supabase' ? state.userRole : 'player',
+          completedAt: null,
+          createdAt: now + idx,
+        });
+      });
+
+      if (created.length === 0) return;
+
+      set((prev) => ({
+        quests: [...created, ...prev.quests],
+        updatedAt: now,
+        toast: pushToast(
+          `Added ${created.length} cozy quest${created.length === 1 ? '' : 's'} to your day!`
+        ),
+      }));
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter
+        .insertQuests(cloud.roomId, created)
+        .then((savedList) => {
+          set((prev) => {
+            let next = prev.quests;
+            for (const q of savedList) {
+              next = upsertQuestList(next, q);
+            }
+            return { quests: next };
+          });
+        })
+        .catch(() => {
+          set({
+            ...rollback,
+            toast: pushToast('Could not save your planned quests — please try again.'),
+          });
+        });
+    },
+
+    addPartnerQuest: (input) => {
+      const cleanTitle = input.title.trim();
+      if (!cleanTitle) return;
+
+      const state = get();
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+      const now = Date.now();
+      const newQuest: Quest = {
+        id: createQuestId(),
+        title: cleanTitle.slice(0, 120),
+        category: input.category,
+        priority: input.priority,
+        pace: input.pace,
+        starReward: clampReward(input.starReward),
+        pearlReward: clampReward(input.pearlReward),
+        completed: false,
+        passed: false,
+        partnerOnly: false,
+        createdBy: state.syncMode === 'supabase' ? state.userRole : 'partner',
+        completedAt: null,
+        createdAt: now,
+      };
+
+      set((prev) => ({
+        quests: [newQuest, ...prev.quests],
+        updatedAt: now,
+        toast: pushToast('Quest sent to Cloudberry Cove!', newQuest.starReward, newQuest.pearlReward),
+      }));
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter
+        .insertQuest(cloud.roomId, newQuest)
+        .then((saved) => {
+          set((prev) => ({ quests: upsertQuestList(prev.quests, saved) }));
+        })
+        .catch(() => {
+          set({
+            ...rollback,
+            toast: pushToast('Could not send quest — please try again.'),
+          });
+        });
+    },
+
+    editQuest: (questId, patch) => {
+      const state = get();
+      const target = state.quests.find((q) => q.id === questId);
+      if (!target || target.completed) return;
+
+      const cleanPatch: QuestUpdatePatch = {};
+      if (patch.title !== undefined) {
+        const trimmed = patch.title.trim().slice(0, 120);
+        if (!trimmed) return;
+        cleanPatch.title = trimmed;
+      }
+      if (patch.category !== undefined) cleanPatch.category = patch.category;
+      if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
+      if (patch.pace !== undefined) cleanPatch.pace = patch.pace;
+      if (patch.starReward !== undefined) cleanPatch.starReward = clampReward(patch.starReward);
+      if (patch.pearlReward !== undefined) cleanPatch.pearlReward = clampReward(patch.pearlReward);
+      if (patch.passed !== undefined) cleanPatch.passed = patch.passed;
+
+      if (Object.keys(cleanPatch).length === 0) return;
+
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+      const updatedQuest: Quest = { ...target, ...cleanPatch };
+
+      set({
+        quests: state.quests.map((q) => (q.id === questId ? updatedQuest : q)),
+        updatedAt: Date.now(),
+        toast: pushToast('Quest updated!'),
+      });
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter
+        .updateQuest(cloud.roomId, questId, cleanPatch)
+        .then((saved) => {
+          set((prev) => ({ quests: upsertQuestList(prev.quests, saved) }));
+        })
+        .catch(() => {
+          set({
+            ...rollback,
+            toast: pushToast('Could not update quest — changes reverted.'),
+          });
+        });
+    },
+
+    deleteQuest: (questId) => {
+      const state = get();
+      const target = state.quests.find((q) => q.id === questId);
+      if (!target) return;
+
+      const rollback = { quests: state.quests, updatedAt: state.updatedAt };
+
+      set({
+        quests: state.quests.filter((q) => q.id !== questId),
+        updatedAt: Date.now(),
+        toast: pushToast('Quest removed.'),
+      });
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter.deleteQuest(cloud.roomId, questId).catch(() => {
+        set({
+          ...rollback,
+          toast: pushToast('Could not remove quest — restored it for you.'),
+        });
+      });
+    },
+
+    sendBonusPearls: (amount) => {
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      const gift = Math.max(1, Math.min(500, Math.round(amount)));
+      const state = get();
+      const nextPearls = state.pearls + gift;
+      const rollback = { pearls: state.pearls, updatedAt: state.updatedAt };
+
+      set({
+        pearls: nextPearls,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Sent +${gift} bonus Pearls!`, undefined, gift),
+      });
+
+      syncPlayerPatchWithRollback(
+        { pearls: nextPearls },
+        rollback,
+        'Could not send bonus Pearls — please try again.'
+      );
+    },
+
+    restorePassedQuests: () => {
+      const state = get();
+      const rollback = {
+        quests: state.quests,
+        dailyCycleProgress: state.dailyCycleProgress,
+        updatedAt: state.updatedAt,
+      };
+      const cloud = getCloudContext(state);
+
+      set((prev) => ({
+        quests: prev.quests.map((q) =>
+          cloud ? { ...q, passed: false } : { ...q, completed: false, passed: false, completedAt: null }
+        ),
+        dailyCycleProgress: 1,
+        updatedAt: Date.now(),
+        toast: pushToast('Fresh set of daily quests ready!'),
+      }));
+
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter.restorePassedQuests(cloud.roomId).catch(() => {
+        set({
+          ...rollback,
+          toast: pushToast('Could not refresh quests — please try again.'),
+        });
+      });
+    },
+
+    selectIsland: (islandId) => {
+      const state = get();
+      if (!state.unlockedIslandIds.includes(islandId)) return;
+      const rollback = {
+        activeIslandId: state.activeIslandId,
+        updatedAt: state.updatedAt,
+      };
+
+      set({
+        activeIslandId: islandId,
+        islandPickerOpen: false,
+        avatarTarget: [0, 0, 1.35],
+        updatedAt: Date.now(),
+        toast: pushToast(`Flew to ${ISLANDS.find((i) => i.id === islandId)?.name ?? islandId}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        { activeIslandId: islandId },
+        rollback,
+        'Could not switch islands — restored previous island.'
+      );
+    },
+
+    unlockIsland: (islandId) => {
+      const state = get();
+      const island = ISLANDS.find((i) => i.id === islandId);
+      if (!island) return false;
+      if (state.unlockedIslandIds.includes(islandId)) {
+        get().selectIsland(islandId);
+        return true;
+      }
+      if (state.pearls < island.costPearls || state.stars < island.costStars) {
+        set({
+          toast: pushToast(
+            `Need ${island.costStars} Stars & ${island.costPearls} Pearls to unlock!`
+          ),
+        });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        unlockedIslandIds: state.unlockedIslandIds,
+        activeIslandId: state.activeIslandId,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - island.costStars;
+      const nextPearls = state.pearls - island.costPearls;
+      const nextUnlocked = [...state.unlockedIslandIds, islandId];
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        unlockedIslandIds: nextUnlocked,
+        activeIslandId: islandId,
+        avatarTarget: [0, 0, 1.35],
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Unlocked ${island.name}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          unlockedIslandIds: nextUnlocked,
+          activeIslandId: islandId,
+        },
+        rollback,
+        `Could not unlock ${island.name} — currency restored.`
+      );
+      return true;
+    },
+
+    unlockOutfitPiece: (pieceId) => {
+      const state = get();
+      const piece = OUTFIT_CATALOG.find((p) => p.id === pieceId);
+      if (!piece) return false;
+      if (state.unlockedOutfitIds.includes(pieceId)) {
+        get().toggleEquipOutfitPiece(pieceId);
+        return true;
+      }
+
+      const starCost = piece.costStars ?? 0;
+      const pearlCost = piece.costPearls;
+
+      if (state.pearls < pearlCost || state.stars < starCost) {
+        set({
+          toast: pushToast(
+            starCost > 0
+              ? `Need ${pearlCost} Pearls & ${starCost} Stars!`
+              : `Need ${pearlCost} Pearls to unlock ${piece.name}!`
+          ),
+        });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        unlockedOutfitIds: state.unlockedOutfitIds,
+        equippedOutfit: state.equippedOutfit,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - starCost;
+      const nextPearls = state.pearls - pearlCost;
+      const nextUnlocked = [...state.unlockedOutfitIds, pieceId];
+      const nextEquipped: EquippedOutfit = {
+        ...state.equippedOutfit,
+        [piece.slot]: piece.id,
+      };
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        unlockedOutfitIds: nextUnlocked,
+        equippedOutfit: nextEquipped,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Unlocked & wore ${piece.name}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          unlockedOutfitIds: nextUnlocked,
+          equippedOutfit: nextEquipped,
+        },
+        rollback,
+        `Could not unlock ${piece.name} — Pearls restored.`
+      );
+      return true;
+    },
+
+    toggleEquipOutfitPiece: (pieceId) => {
+      const state = get();
+      const piece = OUTFIT_CATALOG.find((p) => p.id === pieceId);
+      if (!piece || !state.unlockedOutfitIds.includes(pieceId)) return;
+      const isEquipped = state.equippedOutfit[piece.slot] === pieceId;
+
+      const rollback = {
+        equippedOutfit: state.equippedOutfit,
+        updatedAt: state.updatedAt,
+      };
+      const nextEquipped: EquippedOutfit = {
+        ...state.equippedOutfit,
+        [piece.slot]: isEquipped ? null : pieceId,
+      };
+
+      set({
+        equippedOutfit: nextEquipped,
+        celebrateNonce: isEquipped ? state.celebrateNonce : state.celebrateNonce + 1,
+        updatedAt: Date.now(),
+      });
+
+      syncPlayerPatchWithRollback(
+        { equippedOutfit: nextEquipped },
+        rollback,
+        'Could not save outfit change — restored previous look.'
+      );
+    },
+
+    equipOutfitSet: (setId) => {
+      const state = get();
+      const setMeta = OUTFIT_SETS.find((s) => s.id === setId);
+      if (!setMeta) return;
+
+      const nextEquipped: EquippedOutfit = { ...state.equippedOutfit };
+      let equippedCount = 0;
+
+      for (const slot of OUTFIT_SLOTS) {
+        const pieceId = setMeta.pieceIds[slot];
+        if (pieceId && state.unlockedOutfitIds.includes(pieceId)) {
+          nextEquipped[slot] = pieceId;
+          equippedCount += 1;
+        }
+      }
+
+      if (equippedCount === 0) return;
+
+      const rollback = {
+        equippedOutfit: state.equippedOutfit,
+        updatedAt: state.updatedAt,
+      };
+
+      set({
+        equippedOutfit: nextEquipped,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Wearing ${setMeta.name}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        { equippedOutfit: nextEquipped },
+        rollback,
+        `Could not save ${setMeta.name} — restored previous look.`
+      );
+    },
+
+    openMysteryBox: (boxId) => {
+      const state = get();
+      const box = MYSTERY_BOXES.find((b) => b.id === boxId);
+      if (!box) return { ok: false };
+      if (state.stars < box.costStars || state.pearls < box.costPearls) {
+        set({
+          toast: pushToast(
+            `Need ${box.costStars} Stars${box.costPearls ? ` & ${box.costPearls} Pearls` : ''}!`
+          ),
+        });
+        return { ok: false };
+      }
+
+      // Weighted rarity roll by box tier
+      const roll = Math.random();
+      const rareCutoff =
+        box.id === 'box-starlight-chest' ? 0.55 : box.id === 'box-shell-capsule' ? 0.3 : 0.14;
+      const sweetCutoff =
+        box.id === 'box-starlight-chest' ? 0.92 : box.id === 'box-shell-capsule' ? 0.72 : 0.48;
+
+      const targetRarity = roll < rareCutoff ? 'Rare' : roll < sweetCutoff ? 'Sweet' : 'Cozy';
+      const rarityCandidates = COLLECTIBLE_POOL.filter((i) => i.rarity === targetRarity);
+      const pool = rarityCandidates.length > 0 ? rarityCandidates : COLLECTIBLE_POOL;
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+
+      const bonusPearls =
+        box.id === 'box-starlight-chest'
+          ? 7
+          : box.id === 'box-shell-capsule'
+            ? 4
+            : picked.rarity === 'Rare'
+              ? 3
+              : 2;
+      const bonusStars =
+        box.id === 'box-starlight-chest' ? 20 : box.id === 'box-shell-capsule' ? 12 : 8;
+
+      const existing = state.bagItems.find((item) => item.id === picked.id);
+      const nextBag = existing
+        ? state.bagItems.map((item) =>
+            item.id === picked.id ? { ...item, count: item.count + 1 } : item
+          )
+        : [...state.bagItems, { ...picked, count: 1 }];
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        bagItems: state.bagItems,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - box.costStars + bonusStars;
+      const nextPearls = state.pearls - box.costPearls + bonusPearls;
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        bagItems: nextBag,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Found ${picked.emoji} ${picked.name}!`, bonusStars, bonusPearls),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          bagItems: nextBag,
+        },
+        rollback,
+        'Could not save mystery box reward — balance restored.'
+      );
+
+      return {
+        ok: true,
+        rewardTitle: picked.name,
+        rewardEmoji: picked.emoji,
+        rarity: picked.rarity,
+        bonusPearls,
+        bonusStars,
+        boxName: box.name,
+      };
+    },
+
+    dismissToast: () => set({ toast: null }),
+
+    resetAllProgress: async () => {
+      if (get().syncMode === 'supabase') {
+        set({
+          settingsOpen: false,
+          toast: pushToast('Reset is only available in LocalAdapter offline dev mode.'),
+        });
+        return;
+      }
+
+      await activeAdapter.clear();
+      const fresh = createInitialPersistedState();
+      set((prev) => ({
+        ...prev,
+        ...fresh,
+        settingsOpen: false,
+        islandPickerOpen: false,
+        activeTab: 'explore',
+        avatarTarget: [0, 0, 1.35],
+        toast: pushToast('Island refreshed for a brand-new cozy day!'),
+      }));
+      persistLocal(get());
+    },
+  };
+});

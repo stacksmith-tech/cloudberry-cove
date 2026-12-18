@@ -1,0 +1,564 @@
+import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
+import type {
+  BagItem,
+  EquippedOutfit,
+  IslandId,
+  PersistedGameState,
+  Quest,
+  QuestCategory,
+  QuestPace,
+  QuestPriority,
+  QuestUpdatePatch,
+  RoomRole,
+} from '../types/game';
+import type {
+  AuthSessionInfo,
+  CloudSyncAdapter,
+  CompleteQuestResult,
+  PlayerStatePatch,
+  PlayerStateSnapshot,
+  RealtimeChangeHandlers,
+  RoomMembership,
+} from './SyncAdapter';
+
+interface PlayerStateRow {
+  room_id: string;
+  stars: number;
+  pearls: number;
+  level: number;
+  hearts: number;
+  daily_cycle_progress: number;
+  total_completed: number;
+  active_island: string;
+  unlocked_islands: unknown;
+  unlocked_items: unknown;
+  equipped: unknown;
+  bag_items: unknown;
+  partner_mode?: boolean | null;
+  partner_name: string | null;
+  updated_at: string | null;
+}
+
+interface QuestRow {
+  id: string;
+  room_id: string;
+  title: string;
+  category: string;
+  priority: string | null;
+  pace: string | null;
+  star_reward: number;
+  pearl_reward: number;
+  completed: boolean;
+  passed: boolean;
+  partner_only?: boolean | null;
+  created_by: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+interface RoomMemberRow {
+  room_id: string;
+  role: string;
+}
+
+interface CompleteQuestRpcPayload {
+  already_completed?: boolean;
+  leveled_up?: boolean;
+  earned_stars?: number;
+  earned_pearls?: number;
+  quest?: QuestRow | null;
+  player_state?: PlayerStateRow | null;
+}
+
+const VALID_CATEGORIES = new Set<QuestCategory>([
+  'Life',
+  'Health',
+  'Errands',
+  'Fun',
+  'Self-Care',
+  'Home',
+  'Focus',
+  'Kindness',
+  'Wellness',
+]);
+
+const VALID_PRIORITIES = new Set<QuestPriority>(['low', 'normal', 'high']);
+const VALID_PACES = new Set<QuestPace>(['gentle', 'today', 'anytime']);
+const VALID_ROLES = new Set<RoomRole>(['player', 'partner']);
+
+function toTimestamp(value: string | number | null | undefined, fallback = Date.now()): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function toCategory(raw: unknown): QuestCategory {
+  if (typeof raw === 'string' && VALID_CATEGORIES.has(raw as QuestCategory)) {
+    return raw as QuestCategory;
+  }
+  return 'Life';
+}
+
+function toPriority(raw: unknown): QuestPriority {
+  if (typeof raw === 'string' && VALID_PRIORITIES.has(raw as QuestPriority)) {
+    return raw as QuestPriority;
+  }
+  return 'normal';
+}
+
+function toPace(raw: unknown): QuestPace {
+  if (typeof raw === 'string' && VALID_PACES.has(raw as QuestPace)) {
+    return raw as QuestPace;
+  }
+  return 'today';
+}
+
+function toRole(raw: unknown): RoomRole {
+  if (typeof raw === 'string' && VALID_ROLES.has(raw as RoomRole)) {
+    return raw as RoomRole;
+  }
+  return 'player';
+}
+
+function mapSession(session: Session | null): AuthSessionInfo | null {
+  if (!session?.user) return null;
+  return {
+    userId: session.user.id,
+    email: session.user.email ?? null,
+  };
+}
+
+export function mapQuestRow(row: QuestRow): Quest {
+  return {
+    id: row.id,
+    title: row.title,
+    category: toCategory(row.category),
+    priority: toPriority(row.priority),
+    pace: toPace(row.pace),
+    starReward: typeof row.star_reward === 'number' ? row.star_reward : 10,
+    pearlReward: typeof row.pearl_reward === 'number' ? row.pearl_reward : 5,
+    completed: Boolean(row.completed),
+    passed: Boolean(row.passed),
+    partnerOnly: Boolean(row.partner_only),
+    createdBy: toRole(row.created_by),
+    completedAt: row.completed_at ? toTimestamp(row.completed_at, Date.now()) : null,
+    createdAt: toTimestamp(row.created_at, Date.now()),
+  };
+}
+
+export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
+  const rawEquipped =
+    row.equipped && typeof row.equipped === 'object'
+      ? (row.equipped as Record<string, unknown>)
+      : {};
+
+  const equippedOutfit: EquippedOutfit = {
+    hat: typeof rawEquipped.hat === 'string' ? rawEquipped.hat : null,
+    top: typeof rawEquipped.top === 'string' ? rawEquipped.top : null,
+    bottom: typeof rawEquipped.bottom === 'string' ? rawEquipped.bottom : null,
+    accessory: typeof rawEquipped.accessory === 'string' ? rawEquipped.accessory : null,
+  };
+
+  return {
+    stars: typeof row.stars === 'number' ? row.stars : 0,
+    pearls: typeof row.pearls === 'number' ? row.pearls : 0,
+    level: typeof row.level === 'number' && row.level >= 1 ? row.level : 1,
+    hearts: typeof row.hearts === 'number' ? Math.max(0, Math.min(5, row.hearts)) : 0,
+    dailyCycleProgress:
+      typeof row.daily_cycle_progress === 'number'
+        ? Math.max(1, Math.min(3, row.daily_cycle_progress))
+        : 1,
+    totalCompleted: typeof row.total_completed === 'number' ? row.total_completed : 0,
+    activeIslandId: (row.active_island || 'cloudberry-cove') as IslandId,
+    unlockedIslandIds: Array.isArray(row.unlocked_islands)
+      ? (row.unlocked_islands.filter((v): v is IslandId => typeof v === 'string') as IslandId[])
+      : ['cloudberry-cove'],
+    unlockedOutfitIds: Array.isArray(row.unlocked_items)
+      ? row.unlocked_items.filter((v): v is string => typeof v === 'string')
+      : ['cloud-post-hat', 'cloud-post-top'],
+    equippedOutfit,
+    bagItems: Array.isArray(row.bag_items) ? (row.bag_items as BagItem[]) : [],
+    partnerMode: typeof row.partner_mode === 'boolean' ? row.partner_mode : true,
+    partnerName:
+      typeof row.partner_name === 'string' && row.partner_name.trim()
+        ? row.partner_name.trim()
+        : 'Mochi',
+    updatedAt: toTimestamp(row.updated_at, Date.now()),
+  };
+}
+
+function toPlayerStateDbPatch(patch: PlayerStatePatch): Record<string, unknown> {
+  const dbPatch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (patch.stars !== undefined) dbPatch.stars = patch.stars;
+  if (patch.pearls !== undefined) dbPatch.pearls = patch.pearls;
+  if (patch.level !== undefined) dbPatch.level = patch.level;
+  if (patch.hearts !== undefined) dbPatch.hearts = patch.hearts;
+  if (patch.dailyCycleProgress !== undefined) {
+    dbPatch.daily_cycle_progress = patch.dailyCycleProgress;
+  }
+  if (patch.totalCompleted !== undefined) dbPatch.total_completed = patch.totalCompleted;
+  if (patch.activeIslandId !== undefined) dbPatch.active_island = patch.activeIslandId;
+  if (patch.unlockedIslandIds !== undefined) dbPatch.unlocked_islands = patch.unlockedIslandIds;
+  if (patch.unlockedOutfitIds !== undefined) dbPatch.unlocked_items = patch.unlockedOutfitIds;
+  if (patch.equippedOutfit !== undefined) dbPatch.equipped = patch.equippedOutfit;
+  if (patch.bagItems !== undefined) dbPatch.bag_items = patch.bagItems;
+  if (patch.partnerMode !== undefined) dbPatch.partner_mode = patch.partnerMode;
+  if (patch.partnerName !== undefined) dbPatch.partner_name = patch.partnerName;
+
+  return dbPatch;
+}
+
+export class SupabaseAdapter implements CloudSyncAdapter {
+  readonly name = 'SupabaseAdapter';
+  readonly mode = 'supabase' as const;
+  private readonly client: SupabaseClient;
+
+  constructor(url: string, anonKey: string) {
+    this.client = createClient(url, anonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    });
+  }
+
+  // Base SyncAdapter methods kept compatible (cloud store uses granular room APIs below)
+  async load(): Promise<PersistedGameState | null> {
+    return null;
+  }
+
+  async save(_state: PersistedGameState): Promise<void> {
+    // Cloud persistence uses granular updatePlayerState / quest mutations & complete_quest RPC
+  }
+
+  subscribe(_onRemoteState: (state: PersistedGameState) => void): () => void {
+    return () => {};
+  }
+
+  async clear(): Promise<void> {
+    // Never wipe a remote Supabase room from a local clear() call
+  }
+
+  // Auth methods
+  async getSession(): Promise<AuthSessionInfo | null> {
+    const { data, error } = await this.client.auth.getSession();
+    if (error) {
+      throw new Error(error.message);
+    }
+    return mapSession(data.session);
+  }
+
+  onAuthStateChange(cb: (session: AuthSessionInfo | null) => void): () => void {
+    const { data } = this.client.auth.onAuthStateChange((_event, session) => {
+      cb(mapSession(session));
+    });
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }
+
+  async signInWithPassword(
+    email: string,
+    password: string
+  ): Promise<{ session: AuthSessionInfo | null; error: string | null }> {
+    const { data, error } = await this.client.auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (error) {
+      return { session: null, error: error.message };
+    }
+    return { session: mapSession(data.session), error: null };
+  }
+
+  async signOut(): Promise<void> {
+    const { error } = await this.client.auth.signOut();
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  // Room bootstrap
+  async fetchRoomMembership(userId: string): Promise<RoomMembership | null> {
+    const { data, error } = await this.client
+      .from('room_members')
+      .select('room_id, role')
+      .eq('user_id', userId)
+      .limit(1)
+      .maybeSingle<RoomMemberRow>();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (!data) return null;
+
+    return {
+      roomId: data.room_id,
+      role: toRole(data.role),
+    };
+  }
+
+  async hydrateRoom(roomId: string): Promise<{
+    playerState: PlayerStateSnapshot | null;
+    quests: Quest[];
+  }> {
+    const [playerStateRes, questsRes] = await Promise.all([
+      this.client
+        .from('player_state')
+        .select(
+          'room_id, stars, pearls, level, hearts, daily_cycle_progress, total_completed, active_island, unlocked_islands, unlocked_items, equipped, bag_items, partner_mode, partner_name, updated_at'
+        )
+        .eq('room_id', roomId)
+        .maybeSingle<PlayerStateRow>(),
+      this.client
+        .from('quests')
+        .select(
+          'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
+        )
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: false })
+        .limit(200),
+    ]);
+
+    if (playerStateRes.error) {
+      throw new Error(playerStateRes.error.message);
+    }
+    if (questsRes.error) {
+      throw new Error(questsRes.error.message);
+    }
+
+    const playerState = playerStateRes.data ? mapPlayerStateRow(playerStateRes.data) : null;
+    const quests = ((questsRes.data ?? []) as QuestRow[]).map(mapQuestRow);
+
+    return { playerState, quests };
+  }
+
+  // Single Supabase Realtime channel for both quests and player_state
+  subscribeToRoom(roomId: string, handlers: RealtimeChangeHandlers): () => void {
+    const channel = this.client
+      .channel(`room-${roomId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'quests',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'DELETE') {
+            const oldRow = payload.old as { id?: string } | null;
+            if (oldRow?.id) {
+              handlers.onQuestDelete(oldRow.id);
+            }
+            return;
+          }
+
+          if (payload.new && typeof payload.new === 'object') {
+            handlers.onQuestUpsert(mapQuestRow(payload.new as QuestRow));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'player_state',
+          filter: `room_id=eq.${roomId}`,
+        },
+        (payload) => {
+          if (
+            (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') &&
+            payload.new &&
+            typeof payload.new === 'object'
+          ) {
+            handlers.onPlayerStateChange(mapPlayerStateRow(payload.new as PlayerStateRow));
+          }
+        }
+      )
+      .subscribe((status) => {
+        handlers.onConnectionChange?.(status === 'SUBSCRIBED');
+      });
+
+    return () => {
+      handlers.onConnectionChange?.(false);
+      void this.client.removeChannel(channel);
+    };
+  }
+
+  // Atomic quest completion RPC (prevents double-claiming rewards)
+  async completeQuestAtomic(questId: string): Promise<CompleteQuestResult> {
+    const { data, error } = await this.client.rpc('complete_quest', {
+      p_quest_id: questId,
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const payload = (data ?? {}) as CompleteQuestRpcPayload;
+    return {
+      alreadyCompleted: Boolean(payload.already_completed),
+      leveledUp: Boolean(payload.leveled_up),
+      earnedStars: typeof payload.earned_stars === 'number' ? payload.earned_stars : 0,
+      earnedPearls: typeof payload.earned_pearls === 'number' ? payload.earned_pearls : 0,
+      quest: payload.quest ? mapQuestRow(payload.quest) : null,
+      playerState: payload.player_state ? mapPlayerStateRow(payload.player_state) : null,
+    };
+  }
+
+  // Granular quest mutations
+  async insertQuest(roomId: string, quest: Quest): Promise<Quest> {
+    const { data, error } = await this.client
+      .from('quests')
+      .insert({
+        id: quest.id,
+        room_id: roomId,
+        title: quest.title,
+        category: quest.category,
+        priority: quest.priority ?? 'normal',
+        pace: quest.pace ?? 'today',
+        star_reward: quest.starReward,
+        pearl_reward: quest.pearlReward,
+        completed: quest.completed,
+        passed: quest.passed,
+        partner_only: Boolean(quest.partnerOnly),
+        created_by: quest.createdBy ?? 'player',
+        completed_at: quest.completedAt ? new Date(quest.completedAt).toISOString() : null,
+        created_at: new Date(quest.createdAt).toISOString(),
+      })
+      .select(
+        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
+      )
+      .single<QuestRow>();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    return mapQuestRow(data);
+  }
+
+  async insertQuests(roomId: string, quests: Quest[]): Promise<Quest[]> {
+    if (quests.length === 0) return [];
+    const rows = quests.map((quest) => ({
+      id: quest.id,
+      room_id: roomId,
+      title: quest.title,
+      category: quest.category,
+      priority: quest.priority ?? 'normal',
+      pace: quest.pace ?? 'today',
+      star_reward: quest.starReward,
+      pearl_reward: quest.pearlReward,
+      completed: quest.completed,
+      passed: quest.passed,
+      partner_only: Boolean(quest.partnerOnly),
+      created_by: quest.createdBy ?? 'player',
+      completed_at: quest.completedAt ? new Date(quest.completedAt).toISOString() : null,
+      created_at: new Date(quest.createdAt).toISOString(),
+    }));
+
+    const { data, error } = await this.client
+      .from('quests')
+      .insert(rows)
+      .select(
+        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
+      );
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    return ((data ?? []) as QuestRow[]).map(mapQuestRow);
+  }
+
+  async updateQuest(
+    roomId: string,
+    questId: string,
+    patch: QuestUpdatePatch & { completed?: boolean; completedAt?: number | null }
+  ): Promise<Quest> {
+    const dbPatch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+
+    if (patch.title !== undefined) dbPatch.title = patch.title;
+    if (patch.category !== undefined) dbPatch.category = patch.category;
+    if (patch.priority !== undefined) dbPatch.priority = patch.priority;
+    if (patch.pace !== undefined) dbPatch.pace = patch.pace;
+    if (patch.starReward !== undefined) dbPatch.star_reward = patch.starReward;
+    if (patch.pearlReward !== undefined) dbPatch.pearl_reward = patch.pearlReward;
+    if (patch.passed !== undefined) dbPatch.passed = patch.passed;
+    if (patch.completed !== undefined) dbPatch.completed = patch.completed;
+    if (patch.completedAt !== undefined) {
+      dbPatch.completed_at = patch.completedAt ? new Date(patch.completedAt).toISOString() : null;
+    }
+
+    const { data, error } = await this.client
+      .from('quests')
+      .update(dbPatch)
+      .eq('id', questId)
+      .eq('room_id', roomId)
+      .select(
+        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
+      )
+      .single<QuestRow>();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    return mapQuestRow(data);
+  }
+
+  async deleteQuest(roomId: string, questId: string): Promise<void> {
+    const { error } = await this.client
+      .from('quests')
+      .delete()
+      .eq('id', questId)
+      .eq('room_id', roomId);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  async updatePlayerState(roomId: string, patch: PlayerStatePatch): Promise<void> {
+    const { error } = await this.client
+      .from('player_state')
+      .update(toPlayerStateDbPatch(patch))
+      .eq('room_id', roomId);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  async restorePassedQuests(roomId: string): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const [questsRes, stateRes] = await Promise.all([
+      this.client
+        .from('quests')
+        .update({ passed: false, updated_at: nowIso })
+        .eq('room_id', roomId)
+        .eq('completed', false),
+      this.client
+        .from('player_state')
+        .update({ daily_cycle_progress: 1, updated_at: nowIso })
+        .eq('room_id', roomId),
+    ]);
+
+    if (questsRes.error) {
+      throw new Error(questsRes.error.message);
+    }
+    if (stateRes.error) {
+      throw new Error(stateRes.error.message);
+    }
+  }
+}

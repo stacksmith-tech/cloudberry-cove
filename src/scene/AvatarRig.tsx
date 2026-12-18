@@ -1,0 +1,1127 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import * as THREE from 'three';
+import { OUTFIT_CATALOG } from '../data/catalog';
+import { useGameStore } from '../store/useGameStore';
+import type { EquippedOutfit, OutfitPiece } from '../types/game';
+
+interface SparkleParticle {
+  angle: number;
+  radius: number;
+  speed: number;
+  yOffset: number;
+  color: string;
+}
+
+const SPARKLE_COLORS = ['#FFD166', '#FF9BBF', '#9AD9FF', '#C7A9F5', '#95E3C2'];
+
+export interface AvatarRigProps {
+  /** Optional static buddy mode for Partner Mode companion */
+  isPartnerBuddy?: boolean;
+  buddyPosition?: [number, number, number];
+  /** Centered wardrobe turntable preview mode (no tap-to-walk movement) */
+  turntableMode?: boolean;
+  /** Optional outfit override for live wardrobe preview */
+  equippedOverride?: EquippedOutfit;
+}
+
+export function AvatarRig({
+  isPartnerBuddy = false,
+  buddyPosition = [-0.25, 0, -0.7],
+  turntableMode = false,
+  equippedOverride,
+}: AvatarRigProps) {
+  const rootRef = useRef<THREE.Group>(null);
+  const bodyBounceRef = useRef<THREE.Group>(null);
+  const leftEarRef = useRef<THREE.Group>(null);
+  const rightEarRef = useRef<THREE.Group>(null);
+  const leftLegRef = useRef<THREE.Group>(null);
+  const rightLegRef = useRef<THREE.Group>(null);
+  const leftArmRef = useRef<THREE.Group>(null);
+  const rightArmRef = useRef<THREE.Group>(null);
+  const tailRef = useRef<THREE.Mesh>(null);
+  const sparkleGroupRef = useRef<THREE.Group>(null);
+
+  const avatarTarget = useGameStore((s) => s.avatarTarget);
+  const celebrateNonce = useGameStore((s) => s.celebrateNonce);
+  const storeEquippedOutfit = useGameStore((s) => s.equippedOutfit);
+
+  const currentPos = useRef(
+    new THREE.Vector3(
+      turntableMode ? 0 : isPartnerBuddy ? buddyPosition[0] : 0,
+      0,
+      turntableMode ? 0 : isPartnerBuddy ? buddyPosition[2] : 1.35
+    )
+  );
+  const currentYaw = useRef(turntableMode ? 0 : isPartnerBuddy ? 0.35 : 0);
+  const jumpTimer = useRef(0);
+  const lastCelebrate = useRef(celebrateNonce);
+
+  useEffect(() => {
+    if (celebrateNonce !== lastCelebrate.current) {
+      lastCelebrate.current = celebrateNonce;
+      jumpTimer.current = 1.25;
+    }
+  }, [celebrateNonce]);
+
+  const activeEquipped = equippedOverride ?? storeEquippedOutfit;
+
+  const equippedPieces = useMemo(() => {
+    const resolve = (id: string | null | undefined): OutfitPiece | null =>
+      id ? (OUTFIT_CATALOG.find((p) => p.id === id) ?? null) : null;
+
+    if (isPartnerBuddy && !equippedOverride) {
+      return {
+        hat: null,
+        top: resolve('lullaby-top'),
+        bottom: resolve('lullaby-bottom'),
+        accessory: resolve('rose-atelier-accessory'),
+      };
+    }
+
+    return {
+      hat: resolve(activeEquipped.hat),
+      top: resolve(activeEquipped.top),
+      bottom: resolve(activeEquipped.bottom),
+      accessory: resolve(activeEquipped.accessory),
+    };
+  }, [activeEquipped, equippedOverride, isPartnerBuddy]);
+
+  const sparkles = useMemo<SparkleParticle[]>(
+    () =>
+      Array.from({ length: 10 }, (_, idx) => ({
+        angle: (idx / 10) * Math.PI * 2,
+        radius: 0.48 + (idx % 3) * 0.16,
+        speed: 1.5 + (idx % 4) * 0.35,
+        yOffset: 0.35 + (idx % 3) * 0.28,
+        color: SPARKLE_COLORS[idx % SPARKLE_COLORS.length],
+      })),
+    []
+  );
+
+  useFrame((state, rawDelta) => {
+    const delta = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime;
+    const root = rootRef.current;
+    const bounce = bodyBounceRef.current;
+    if (!root || !bounce) return;
+
+    let isWalking = false;
+
+    if (turntableMode) {
+      currentPos.current.set(0, 0, 0);
+      currentYaw.current = 0;
+    } else if (!isPartnerBuddy) {
+      const targetX = avatarTarget[0];
+      const targetZ = avatarTarget[2];
+      const dx = targetX - currentPos.current.x;
+      const dz = targetZ - currentPos.current.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist > 0.06) {
+        isWalking = true;
+        const speed = 2.65;
+        const step = Math.min(dist, speed * delta);
+        currentPos.current.x += (dx / dist) * step;
+        currentPos.current.z += (dz / dist) * step;
+
+        const desiredYaw = Math.atan2(dx, dz);
+        let diff = desiredYaw - currentYaw.current;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        currentYaw.current += diff * Math.min(1, delta * 10);
+      }
+    } else {
+      // Gently sway face toward main cloud-pup
+      const desiredYaw = Math.atan2(
+        avatarTarget[0] - currentPos.current.x,
+        avatarTarget[2] - currentPos.current.z
+      );
+      let diff = desiredYaw - currentYaw.current;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      currentYaw.current += diff * Math.min(1, delta * 3);
+    }
+
+    root.position.set(currentPos.current.x, 0, currentPos.current.z);
+    root.rotation.y = currentYaw.current;
+
+    // Happy jump celebration animation
+    let jumpY = 0;
+    let jumpSpin = 0;
+    let squashX = 1;
+    let squashY = 1;
+
+    if (jumpTimer.current > 0) {
+      jumpTimer.current = Math.max(0, jumpTimer.current - delta);
+      const progress = 1 - jumpTimer.current / 1.25; // 0..1
+      const hopWave = Math.abs(Math.sin(progress * Math.PI * 2));
+      jumpY = hopWave * (turntableMode ? 0.42 : 0.72) * (1 - progress * 0.25);
+      // Full joyful spin in turntable mode, playful wiggle spin on island
+      jumpSpin = turntableMode
+        ? progress * Math.PI * 2
+        : Math.sin(progress * Math.PI * 2) * 0.35;
+      squashY = 1 + hopWave * 0.1 - (1 - hopWave) * 0.05;
+      squashX = 1 / Math.sqrt(squashY);
+    }
+
+    const idleBob = Math.sin(t * 2.8 + (isPartnerBuddy ? 1.4 : 0)) * 0.035;
+    const walkBounce = isWalking ? Math.abs(Math.sin(t * 11)) * 0.095 : 0;
+    const walkTilt = isWalking ? Math.sin(t * 11) * 0.09 : 0;
+
+    bounce.position.y = idleBob + walkBounce + jumpY;
+    bounce.rotation.z = walkTilt;
+    bounce.rotation.y = jumpSpin;
+    bounce.scale.set(squashX, squashY, squashX);
+
+    // Floppy ears gently droop outward/downward and lift joyfully during hops
+    const earFlop =
+      -0.22 +
+      Math.sin(t * 2.8 + 0.6) * 0.05 +
+      (isWalking ? Math.sin(t * 11) * 0.14 : 0) +
+      (jumpY > 0.05 ? 0.55 * Math.min(1, jumpY * 1.5) : 0);
+
+    if (leftEarRef.current) leftEarRef.current.rotation.z = -earFlop;
+    if (rightEarRef.current) rightEarRef.current.rotation.z = earFlop;
+
+    // Limbs swing while waddling
+    const limbSwing = isWalking ? Math.sin(t * 11) * 0.55 : 0;
+    const cheerLift = jumpY > 0.04 ? -1.05 : 0;
+    if (leftLegRef.current) leftLegRef.current.rotation.x = limbSwing;
+    if (rightLegRef.current) rightLegRef.current.rotation.x = -limbSwing;
+    if (leftArmRef.current) {
+      leftArmRef.current.rotation.x = -limbSwing * 0.7;
+      leftArmRef.current.rotation.z = 0.42 + cheerLift;
+    }
+    if (rightArmRef.current) {
+      rightArmRef.current.rotation.x = limbSwing * 0.7;
+      rightArmRef.current.rotation.z = -0.42 - cheerLift;
+    }
+
+    if (tailRef.current) {
+      tailRef.current.rotation.y = Math.sin(t * (isWalking ? 12 : 4.2)) * 0.25;
+    }
+
+    // 3D Sparkles burst during celebration
+    if (sparkleGroupRef.current) {
+      const active = jumpTimer.current > 0;
+      sparkleGroupRef.current.visible = active;
+      if (active) {
+        const progress = 1 - jumpTimer.current / 1.25;
+        sparkleGroupRef.current.children.forEach((child, i) => {
+          const sp = sparkles[i];
+          if (!sp) return;
+          const a = sp.angle + progress * sp.speed * 2.2;
+          const r = sp.radius * (0.5 + progress * 0.95);
+          child.position.set(
+            Math.cos(a) * r,
+            sp.yOffset + progress * 0.85,
+            Math.sin(a) * r
+          );
+          const s = Math.sin(progress * Math.PI) * 0.13;
+          child.scale.setScalar(Math.max(0.001, s));
+          child.rotation.y = progress * 5;
+          child.rotation.x = progress * 3;
+        });
+      }
+    }
+  });
+
+  const furColor = isPartnerBuddy ? '#FFF6EC' : '#FFFFFF';
+  const earAccent = isPartnerBuddy ? '#FFC4D6' : '#AEE0FF';
+  const collarColor = isPartnerBuddy ? '#F7A8C4' : '#9FD8FF';
+
+  return (
+    <group
+      ref={rootRef}
+      position={[
+        turntableMode ? 0 : currentPos.current.x,
+        0,
+        turntableMode ? 0 : currentPos.current.z,
+      ]}
+    >
+      {/* Lightweight blob shadow on the ground */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+        <circleGeometry args={[0.42, 20]} />
+        <meshBasicMaterial color="#7C5E72" transparent opacity={0.18} depthWrite={false} />
+      </mesh>
+
+      <group ref={bodyBounceRef}>
+        {/* Rounded plump chibi torso */}
+        <mesh position={[0, 0.4, 0]} scale={[1.02, 1.05, 0.95]}>
+          <sphereGeometry args={[0.32, 20, 18]} />
+          <meshStandardMaterial color={furColor} roughness={0.32} metalness={0.02} />
+        </mesh>
+
+        {/* Default pastel neck ribbon & bell (softly shown when no top covers neck) */}
+        {!equippedPieces.top && (
+          <>
+            <mesh position={[0, 0.57, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.21, 0.045, 10, 22]} />
+              <meshStandardMaterial color={collarColor} roughness={0.3} metalness={0.04} />
+            </mesh>
+            <mesh position={[0, 0.53, 0.24]}>
+              <sphereGeometry args={[0.045, 12, 12]} />
+              <meshStandardMaterial color="#FFD166" roughness={0.25} metalness={0.15} />
+            </mesh>
+          </>
+        )}
+
+        {/* Equipped TOP piece */}
+        {equippedPieces.top && <TopPieceMesh piece={equippedPieces.top} />}
+
+        {/* Equipped BOTTOM piece */}
+        {equippedPieces.bottom && <BottomPieceMesh piece={equippedPieces.bottom} />}
+
+        {/* Equipped ACCESSORY piece */}
+        {equippedPieces.accessory && <AccessoryPieceMesh piece={equippedPieces.accessory} />}
+
+        {/* Fluffy cloud-pup head */}
+        <group position={[0, 0.9, 0]}>
+          <mesh scale={[1.08, 0.96, 1.0]}>
+            <sphereGeometry args={[0.37, 22, 20]} />
+            <meshStandardMaterial color={furColor} roughness={0.3} metalness={0.02} />
+          </mesh>
+
+          {/* Soft cloud curl tuft on forehead */}
+          <mesh position={[0, 0.34, 0.14]} scale={[1.1, 0.85, 0.9]}>
+            <sphereGeometry args={[0.095, 12, 12]} />
+            <meshStandardMaterial color={furColor} roughness={0.3} />
+          </mesh>
+
+          {/* Floppy Left Ear */}
+          <group ref={leftEarRef} position={[-0.33, 0.06, 0.02]}>
+            <mesh position={[-0.18, -0.15, 0]} rotation={[0, 0, -0.58]} scale={[0.68, 1.55, 0.52]}>
+              <sphereGeometry args={[0.19, 14, 14]} />
+              <meshStandardMaterial color={furColor} roughness={0.32} />
+            </mesh>
+            <mesh position={[-0.17, -0.16, 0.055]} rotation={[0, 0, -0.58]} scale={[0.42, 1.05, 0.28]}>
+              <sphereGeometry args={[0.16, 12, 12]} />
+              <meshStandardMaterial color={earAccent} roughness={0.35} />
+            </mesh>
+          </group>
+
+          {/* Floppy Right Ear */}
+          <group ref={rightEarRef} position={[0.33, 0.06, 0.02]}>
+            <mesh position={[0.18, -0.15, 0]} rotation={[0, 0, 0.58]} scale={[0.68, 1.55, 0.52]}>
+              <sphereGeometry args={[0.19, 14, 14]} />
+              <meshStandardMaterial color={furColor} roughness={0.32} />
+            </mesh>
+            <mesh position={[0.17, -0.16, 0.055]} rotation={[0, 0, 0.58]} scale={[0.42, 1.05, 0.28]}>
+              <sphereGeometry args={[0.16, 12, 12]} />
+              <meshStandardMaterial color={earAccent} roughness={0.35} />
+            </mesh>
+          </group>
+
+          {/* Chibi Eyes with Catchlights */}
+          <mesh position={[-0.135, 0.03, 0.33]}>
+            <sphereGeometry args={[0.044, 12, 12]} />
+            <meshStandardMaterial color="#3F2D3A" roughness={0.18} />
+          </mesh>
+          <mesh position={[-0.148, 0.046, 0.368]}>
+            <sphereGeometry args={[0.015, 8, 8]} />
+            <meshBasicMaterial color="#FFFFFF" />
+          </mesh>
+
+          <mesh position={[0.135, 0.03, 0.33]}>
+            <sphereGeometry args={[0.044, 12, 12]} />
+            <meshStandardMaterial color="#3F2D3A" roughness={0.18} />
+          </mesh>
+          <mesh position={[0.122, 0.046, 0.368]}>
+            <sphereGeometry args={[0.015, 8, 8]} />
+            <meshBasicMaterial color="#FFFFFF" />
+          </mesh>
+
+          {/* Rosy Blush Cheeks */}
+          <mesh position={[-0.22, -0.05, 0.3]} scale={[1.25, 0.72, 0.4]}>
+            <sphereGeometry args={[0.055, 10, 10]} />
+            <meshBasicMaterial color="#FFA8C8" transparent opacity={0.78} />
+          </mesh>
+          <mesh position={[0.22, -0.05, 0.3]} scale={[1.25, 0.72, 0.4]}>
+            <sphereGeometry args={[0.055, 10, 10]} />
+            <meshBasicMaterial color="#FFA8C8" transparent opacity={0.78} />
+          </mesh>
+
+          {/* Tiny Cute Nose */}
+          <mesh position={[0, -0.025, 0.368]} scale={[1.15, 0.85, 0.7]}>
+            <sphereGeometry args={[0.026, 10, 10]} />
+            <meshStandardMaterial color="#7C566A" roughness={0.28} />
+          </mesh>
+
+          {/* Equipped HAT piece */}
+          {equippedPieces.hat && <HatPieceMesh piece={equippedPieces.hat} />}
+        </group>
+
+        {/* Left & Right Arms */}
+        <group ref={leftArmRef} position={[-0.28, 0.47, 0.04]} rotation={[0, 0, 0.42]}>
+          <mesh position={[0, -0.09, 0]} scale={[0.75, 1.15, 0.75]}>
+            <sphereGeometry args={[0.1, 12, 12]} />
+            <meshStandardMaterial color={furColor} roughness={0.32} />
+          </mesh>
+        </group>
+        <group ref={rightArmRef} position={[0.28, 0.47, 0.04]} rotation={[0, 0, -0.42]}>
+          <mesh position={[0, -0.09, 0]} scale={[0.75, 1.15, 0.75]}>
+            <sphereGeometry args={[0.1, 12, 12]} />
+            <meshStandardMaterial color={furColor} roughness={0.32} />
+          </mesh>
+        </group>
+
+        {/* Left & Right Paws */}
+        <group ref={leftLegRef} position={[-0.13, 0.15, 0.02]}>
+          <mesh position={[0, -0.05, 0]} scale={[0.88, 1.0, 1.05]}>
+            <sphereGeometry args={[0.092, 12, 12]} />
+            <meshStandardMaterial color={furColor} roughness={0.32} />
+          </mesh>
+        </group>
+        <group ref={rightLegRef} position={[0.13, 0.15, 0.02]}>
+          <mesh position={[0, -0.05, 0]} scale={[0.88, 1.0, 1.05]}>
+            <sphereGeometry args={[0.092, 12, 12]} />
+            <meshStandardMaterial color={furColor} roughness={0.32} />
+          </mesh>
+        </group>
+
+        {/* Fluffy curled cloud tail */}
+        <mesh ref={tailRef} position={[0, 0.28, -0.32]} scale={[1, 0.95, 1]}>
+          <sphereGeometry args={[0.11, 12, 12]} />
+          <meshStandardMaterial color={furColor} roughness={0.3} />
+        </mesh>
+      </group>
+
+      {/* 3D Celebration Sparkles */}
+      <group ref={sparkleGroupRef} visible={false}>
+        {sparkles.map((sp, i) => (
+          <mesh key={i}>
+            <octahedronGeometry args={[1, 0]} />
+            <meshBasicMaterial color={sp.color} />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
+  switch (piece.style) {
+    case 'mail-beret':
+      return (
+        <group position={[0.04, 0.35, -0.01]} rotation={[0.08, 0, -0.18]}>
+          {/* Plump berry beret */}
+          <mesh scale={[1.18, 0.46, 1.18]}>
+            <sphereGeometry args={[0.25, 16, 14]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Soft cream band rim */}
+          <mesh position={[0, -0.05, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.22, 0.024, 8, 20]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+          </mesh>
+          {/* Beret stem */}
+          <mesh position={[0, 0.125, 0]}>
+            <cylinderGeometry args={[0.02, 0.026, 0.08, 8]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+          </mesh>
+          {/* Tiny gold cloud-post emblem */}
+          <mesh position={[-0.12, 0.01, 0.22]}>
+            <octahedronGeometry args={[0.042, 0]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.18} />
+          </mesh>
+        </group>
+      );
+
+    case 'prince-crown':
+      return (
+        <group position={[0, 0.36, 0.01]} rotation={[-0.06, 0, 0]}>
+          {/* Golden crown band */}
+          <mesh>
+            <cylinderGeometry args={[0.21, 0.185, 0.12, 16]} />
+            <meshStandardMaterial color={piece.color} roughness={0.22} metalness={0.25} />
+          </mesh>
+          {/* 5 royal crown spikes + pearl tips */}
+          {[0, 1, 2, 3, 4].map((i) => {
+            const a = (i / 5) * Math.PI * 2;
+            const x = Math.sin(a) * 0.185;
+            const z = Math.cos(a) * 0.185;
+            return (
+              <group key={i} position={[x, 0.1, z]}>
+                <mesh>
+                  <coneGeometry args={[0.048, 0.11, 8]} />
+                  <meshStandardMaterial color={piece.color} roughness={0.22} metalness={0.25} />
+                </mesh>
+                <mesh position={[0, 0.065, 0]}>
+                  <sphereGeometry args={[0.024, 8, 8]} />
+                  <meshStandardMaterial color="#FFFDF9" roughness={0.2} />
+                </mesh>
+              </group>
+            );
+          })}
+          {/* Sky-blue front royal gem */}
+          <mesh position={[0, 0.01, 0.205]}>
+            <octahedronGeometry args={[0.05, 0]} />
+            <meshStandardMaterial
+              color={piece.accentColor}
+              emissive={piece.accentColor}
+              emissiveIntensity={0.25}
+              roughness={0.18}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'sailor-cap':
+      return (
+        <group position={[0, 0.35, 0.01]} rotation={[-0.08, 0, 0]}>
+          <mesh>
+            <cylinderGeometry args={[0.26, 0.21, 0.13, 18]} />
+            <meshStandardMaterial color="#FFFFFF" roughness={0.3} />
+          </mesh>
+          <mesh position={[0, -0.04, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.215, 0.032, 10, 20]} />
+            <meshStandardMaterial color={piece.color} roughness={0.28} />
+          </mesh>
+          {/* Gold anchor button */}
+          <mesh position={[0, 0.01, 0.22]}>
+            <sphereGeometry args={[0.042, 10, 10]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.24} metalness={0.2} />
+          </mesh>
+          {/* Little sailor ribbon tails at back */}
+          <mesh position={[-0.05, -0.06, -0.24]} rotation={[0.45, 0, 0.2]}>
+            <boxGeometry args={[0.05, 0.16, 0.015]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          <mesh position={[0.05, -0.06, -0.24]} rotation={[0.45, 0, -0.2]}>
+            <boxGeometry args={[0.05, 0.16, 0.015]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+        </group>
+      );
+
+    case 'nightcap':
+      return (
+        <group position={[0, 0.34, -0.02]} rotation={[-0.1, 0, 0.16]}>
+          {/* Cream plush brim cuff */}
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.24, 0.048, 10, 20]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.38} />
+          </mesh>
+          {/* Soft tilted lavender sleeping cone */}
+          <mesh position={[0.04, 0.18, -0.02]} rotation={[0.05, 0, -0.26]}>
+            <coneGeometry args={[0.23, 0.42, 16]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          {/* Drooping tip + starlight pom-pom */}
+          <mesh position={[0.18, 0.34, -0.03]} rotation={[0, 0, -0.9]}>
+            <coneGeometry args={[0.085, 0.2, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          <mesh position={[0.28, 0.28, -0.02]}>
+            <sphereGeometry args={[0.068, 12, 12]} />
+            <meshStandardMaterial
+              color={piece.accentColor}
+              emissive={piece.accentColor}
+              emissiveIntensity={0.28}
+              roughness={0.26}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'winter-beanie':
+      return (
+        <group position={[0, 0.32, 0]}>
+          {/* Ribbed frost-blue knit dome */}
+          <mesh position={[0, 0.06, 0]} scale={[1.05, 0.92, 1.05]}>
+            <sphereGeometry args={[0.25, 16, 14]} />
+            <meshStandardMaterial color={piece.color} roughness={0.44} />
+          </mesh>
+          {/* Thick snow-white cuff */}
+          <mesh position={[0, -0.01, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.245, 0.056, 10, 20]} />
+            <meshStandardMaterial color="#FFFFFF" roughness={0.42} />
+          </mesh>
+          {/* Fluffy pom-pom on top */}
+          <mesh position={[0, 0.31, 0]}>
+            <sphereGeometry args={[0.085, 12, 12]} />
+            <meshStandardMaterial color="#FFFFFF" roughness={0.4} />
+          </mesh>
+          {/* Cozy rosy berry + holly leaf */}
+          <mesh position={[0.16, 0.04, 0.2]}>
+            <sphereGeometry args={[0.036, 10, 10]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.26} />
+          </mesh>
+          <mesh position={[0.21, 0.05, 0.18]} rotation={[0, 0.4, 0.3]} scale={[1.3, 0.5, 0.5]}>
+            <sphereGeometry args={[0.035, 8, 8]} />
+            <meshStandardMaterial color="#8BD4A8" roughness={0.35} />
+          </mesh>
+        </group>
+      );
+
+    case 'rose-beret':
+    default:
+      return (
+        <group position={[-0.04, 0.35, 0]} rotation={[0.08, 0, 0.18]}>
+          {/* Blush rose painter beret */}
+          <mesh scale={[1.2, 0.48, 1.18]}>
+            <sphereGeometry args={[0.255, 16, 14]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Sculpted pastel rosebud on front side */}
+          <group position={[0.14, 0.06, 0.18]}>
+            <mesh>
+              <sphereGeometry args={[0.055, 10, 10]} />
+              <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+            </mesh>
+            <mesh position={[-0.04, -0.01, 0.02]}>
+              <sphereGeometry args={[0.038, 8, 8]} />
+              <meshStandardMaterial color="#FFB8CE" roughness={0.3} />
+            </mesh>
+            <mesh position={[0.04, -0.01, 0.02]}>
+              <sphereGeometry args={[0.038, 8, 8]} />
+              <meshStandardMaterial color="#FFB8CE" roughness={0.3} />
+            </mesh>
+            <mesh position={[0.06, -0.03, -0.01]} rotation={[0, 0, -0.4]} scale={[1.4, 0.5, 0.6]}>
+              <sphereGeometry args={[0.032, 8, 8]} />
+              <meshStandardMaterial color="#8DD6A5" roughness={0.35} />
+            </mesh>
+          </group>
+        </group>
+      );
+  }
+}
+
+function TopPieceMesh({ piece }: { piece: OutfitPiece }) {
+  switch (piece.style) {
+    case 'mail-coat':
+      return (
+        <group position={[0, 0.41, 0]}>
+          {/* Sky-blue carrier vest */}
+          <mesh scale={[1.06, 0.82, 1.01]}>
+            <cylinderGeometry args={[0.285, 0.345, 0.34, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          {/* Cream collar ring */}
+          <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.225, 0.038, 10, 20]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+          </mesh>
+          {/* Two golden mail buttons */}
+          <mesh position={[0, 0.04, 0.325]}>
+            <sphereGeometry args={[0.034, 10, 10]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+          </mesh>
+          <mesh position={[0, -0.055, 0.335]}>
+            <sphereGeometry args={[0.034, 10, 10]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+          </mesh>
+        </group>
+      );
+
+    case 'prince-cape':
+      return (
+        <group position={[0, 0.45, -0.02]}>
+          {/* Royal sky capelet */}
+          <mesh>
+            <cylinderGeometry args={[0.22, 0.39, 0.3, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          {/* Golden trim hem */}
+          <mesh position={[0, -0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.385, 0.022, 8, 22]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.25} />
+          </mesh>
+          {/* Twin golden shoulder epaulettes */}
+          <mesh position={[-0.27, 0.1, 0.02]} scale={[1.2, 0.55, 0.9]}>
+            <sphereGeometry args={[0.07, 10, 10]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.25} />
+          </mesh>
+          <mesh position={[0.27, 0.1, 0.02]} scale={[1.2, 0.55, 0.9]}>
+            <sphereGeometry args={[0.07, 10, 10]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.25} />
+          </mesh>
+          {/* Star clasp at chest */}
+          <mesh position={[0, 0.08, 0.26]}>
+            <octahedronGeometry args={[0.055, 0]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.2} metalness={0.25} />
+          </mesh>
+        </group>
+      );
+
+    case 'sailor-collar':
+      return (
+        <group position={[0, 0.44, 0]}>
+          {/* Crisp white nautical tunic */}
+          <mesh position={[0, -0.02, 0]} scale={[1.05, 0.8, 1.0]}>
+            <cylinderGeometry args={[0.28, 0.34, 0.32, 18]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.32} />
+          </mesh>
+          {/* Sailor flap collar */}
+          <mesh position={[0, 0.09, -0.04]} rotation={[0.18, 0, 0]}>
+            <cylinderGeometry args={[0.22, 0.35, 0.16, 16]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          {/* Coral neckerchief knot + ribbons */}
+          <mesh position={[0, 0.02, 0.285]} rotation={[0, 0, Math.PI / 4]}>
+            <boxGeometry args={[0.095, 0.095, 0.05]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+          </mesh>
+          <mesh position={[-0.04, -0.06, 0.31]} rotation={[0, 0, 0.24]}>
+            <boxGeometry args={[0.045, 0.12, 0.03]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+          </mesh>
+          <mesh position={[0.04, -0.06, 0.31]} rotation={[0, 0, -0.24]}>
+            <boxGeometry args={[0.045, 0.12, 0.03]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+          </mesh>
+        </group>
+      );
+
+    case 'pajama-top':
+      return (
+        <group position={[0, 0.41, 0]}>
+          {/* Soft lavender pajama top */}
+          <mesh scale={[1.06, 0.84, 1.01]}>
+            <cylinderGeometry args={[0.285, 0.35, 0.34, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.36} />
+          </mesh>
+          {/* Cream peter-pan collar */}
+          <mesh position={[-0.09, 0.14, 0.19]} scale={[1.2, 0.45, 0.9]}>
+            <sphereGeometry args={[0.075, 10, 10]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.32} />
+          </mesh>
+          <mesh position={[0.09, 0.14, 0.19]} scale={[1.2, 0.45, 0.9]}>
+            <sphereGeometry args={[0.075, 10, 10]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.32} />
+          </mesh>
+          {/* Glowing starlight buttons */}
+          {[0.05, -0.04].map((yPos, idx) => (
+            <mesh key={idx} position={[0, yPos, 0.33]}>
+              <octahedronGeometry args={[0.034, 0]} />
+              <meshStandardMaterial
+                color={piece.accentColor}
+                emissive={piece.accentColor}
+                emissiveIntensity={0.25}
+                roughness={0.24}
+              />
+            </mesh>
+          ))}
+        </group>
+      );
+
+    case 'knit-sweater':
+      return (
+        <group position={[0, 0.42, 0]}>
+          {/* Chunky frost-mint knit body */}
+          <mesh scale={[1.08, 0.84, 1.03]}>
+            <cylinderGeometry args={[0.29, 0.355, 0.34, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.45} />
+          </mesh>
+          {/* White winter stripe band */}
+          <mesh position={[0, -0.02, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.335, 0.026, 8, 20]} />
+            <meshStandardMaterial color="#FFFFFF" roughness={0.4} />
+          </mesh>
+          {/* Cozy wrapped coral winter scarf */}
+          <mesh position={[0, 0.15, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.235, 0.058, 10, 20]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.42} />
+          </mesh>
+          {/* Hanging scarf tail */}
+          <mesh position={[0.14, 0.02, 0.285]} rotation={[0.08, 0, -0.18]}>
+            <boxGeometry args={[0.09, 0.22, 0.045]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.42} />
+          </mesh>
+        </group>
+      );
+
+    case 'atelier-smock':
+    default:
+      return (
+        <group position={[0, 0.42, 0]}>
+          {/* Cream ruffled artist smock */}
+          <mesh scale={[1.07, 0.84, 1.02]}>
+            <cylinderGeometry args={[0.285, 0.36, 0.34, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Scalloped rose yoke collar */}
+          <mesh position={[0, 0.12, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.25, 0.046, 10, 20]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+          </mesh>
+          {/* Rose chest ribbon bow */}
+          <mesh position={[-0.055, 0.06, 0.3]} scale={[1.1, 0.75, 0.55]}>
+            <sphereGeometry args={[0.045, 10, 10]} />
+            <meshStandardMaterial color="#D65A8A" roughness={0.28} />
+          </mesh>
+          <mesh position={[0.055, 0.06, 0.3]} scale={[1.1, 0.75, 0.55]}>
+            <sphereGeometry args={[0.045, 10, 10]} />
+            <meshStandardMaterial color="#D65A8A" roughness={0.28} />
+          </mesh>
+          <mesh position={[0, 0.06, 0.31]}>
+            <sphereGeometry args={[0.03, 8, 8]} />
+            <meshStandardMaterial color="#FFE082" roughness={0.24} />
+          </mesh>
+        </group>
+      );
+  }
+}
+
+function BottomPieceMesh({ piece }: { piece: OutfitPiece }) {
+  switch (piece.style) {
+    case 'mail-shorts':
+      return (
+        <group position={[0, 0.24, 0]}>
+          {/* Tailored waist + shorts body */}
+          <mesh>
+            <cylinderGeometry args={[0.335, 0.34, 0.16, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          {/* Golden belt trim + buckle */}
+          <mesh position={[0, 0.065, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.332, 0.022, 8, 20]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+          </mesh>
+          <mesh position={[0, 0.065, 0.34]}>
+            <boxGeometry args={[0.08, 0.055, 0.03]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.2} />
+          </mesh>
+          {/* Twin short leg cuffs */}
+          <mesh position={[-0.13, -0.07, 0.02]}>
+            <cylinderGeometry args={[0.115, 0.125, 0.11, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          <mesh position={[0.13, -0.07, 0.02]}>
+            <cylinderGeometry args={[0.115, 0.125, 0.11, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+        </group>
+      );
+
+    case 'prince-bloomers':
+      return (
+        <group position={[0, 0.24, 0]}>
+          {/* Puffy royal cloud bloomers */}
+          <mesh scale={[1.14, 0.72, 1.08]}>
+            <sphereGeometry args={[0.335, 18, 14]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          {/* Golden waist sash */}
+          <mesh position={[0, 0.08, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.33, 0.028, 8, 22]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.24} />
+          </mesh>
+          {/* Twin puffed leg bands */}
+          <mesh position={[-0.13, -0.08, 0.02]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.115, 0.024, 8, 16]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.25} />
+          </mesh>
+          <mesh position={[0.13, -0.08, 0.02]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.115, 0.024, 8, 16]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.25} />
+          </mesh>
+        </group>
+      );
+
+    case 'sailor-shorts':
+      return (
+        <group position={[0, 0.24, 0]}>
+          <mesh>
+            <cylinderGeometry args={[0.335, 0.35, 0.16, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Crisp white nautical stripe */}
+          <mesh position={[0, -0.04, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.346, 0.018, 8, 22]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+          </mesh>
+          {/* Twin gold sailor buttons */}
+          <mesh position={[-0.09, 0.04, 0.33]}>
+            <sphereGeometry args={[0.028, 8, 8]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+          </mesh>
+          <mesh position={[0.09, 0.04, 0.33]}>
+            <sphereGeometry args={[0.028, 8, 8]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+          </mesh>
+          <mesh position={[-0.13, -0.07, 0.02]}>
+            <cylinderGeometry args={[0.115, 0.125, 0.1, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          <mesh position={[0.13, -0.07, 0.02]}>
+            <cylinderGeometry args={[0.115, 0.125, 0.1, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+        </group>
+      );
+
+    case 'pajama-pants':
+      return (
+        <group position={[0, 0.24, 0]}>
+          {/* Comfy lavender culottes */}
+          <mesh>
+            <cylinderGeometry args={[0.335, 0.37, 0.18, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.36} />
+          </mesh>
+          {/* Soft cream scalloped hem */}
+          <mesh position={[0, -0.085, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.368, 0.025, 8, 22]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.34} />
+          </mesh>
+          {/* Tiny glowing moon charm at waist */}
+          <mesh position={[0, 0.06, 0.335]}>
+            <sphereGeometry args={[0.036, 10, 10]} />
+            <meshStandardMaterial
+              color="#FFE58F"
+              emissive="#FFE58F"
+              emissiveIntensity={0.25}
+              roughness={0.24}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'snow-overalls':
+      return (
+        <group position={[0, 0.25, 0]}>
+          {/* Cozy snowdrift overalls skirt/shorts */}
+          <mesh>
+            <cylinderGeometry args={[0.34, 0.385, 0.19, 18]} />
+            <meshStandardMaterial color={piece.color} roughness={0.38} />
+          </mesh>
+          {/* Fluffy white snow-trim hem */}
+          <mesh position={[0, -0.09, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.38, 0.036, 10, 22]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.42} />
+          </mesh>
+          {/* Cute front bib pocket */}
+          <mesh position={[0, 0.03, 0.34]}>
+            <boxGeometry args={[0.16, 0.11, 0.035]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.36} />
+          </mesh>
+        </group>
+      );
+
+    case 'rose-skirt':
+    default:
+      return (
+        <group position={[0, 0.25, 0]}>
+          {/* Flared petal-tier rose skirt */}
+          <mesh>
+            <cylinderGeometry args={[0.32, 0.43, 0.22, 20]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Cream lace under-trim */}
+          <mesh position={[0, -0.11, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.425, 0.024, 8, 24]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+          </mesh>
+          {/* Scalloped rose petal puffs around the skirt */}
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+            const a = (i / 8) * Math.PI * 2;
+            return (
+              <mesh
+                key={i}
+                position={[Math.sin(a) * 0.38, -0.05, Math.cos(a) * 0.38]}
+                scale={[1, 0.72, 0.75]}
+              >
+                <sphereGeometry args={[0.075, 10, 10]} />
+                <meshStandardMaterial color={i % 2 === 0 ? piece.color : '#FFB6CE'} roughness={0.3} />
+              </mesh>
+            );
+          })}
+        </group>
+      );
+  }
+}
+
+function AccessoryPieceMesh({ piece }: { piece: OutfitPiece }) {
+  switch (piece.style) {
+    case 'mail-satchel':
+      return (
+        <group>
+          {/* Crossbody strap */}
+          <mesh position={[0, 0.44, 0]} rotation={[0.12, 0, -0.62]}>
+            <torusGeometry args={[0.355, 0.024, 8, 24]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Postman satchel pouch on right hip/back */}
+          <group position={[0.32, 0.28, -0.14]} rotation={[0, 0.55, 0.08]}>
+            <mesh>
+              <boxGeometry args={[0.2, 0.18, 0.11]} />
+              <meshStandardMaterial color={piece.color} roughness={0.32} />
+            </mesh>
+            {/* Cream envelope flap */}
+            <mesh position={[0, 0.04, 0.052]}>
+              <boxGeometry args={[0.18, 0.085, 0.025]} />
+              <meshStandardMaterial color={piece.accentColor} roughness={0.3} />
+            </mesh>
+            {/* Gold mail seal */}
+            <mesh position={[0, 0.01, 0.068]}>
+              <sphereGeometry args={[0.026, 8, 8]} />
+              <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+            </mesh>
+          </group>
+        </group>
+      );
+
+    case 'star-wings':
+      return (
+        <group position={[0, 0.48, -0.3]}>
+          {/* Left starlight wing */}
+          <group position={[-0.22, 0.04, -0.03]} rotation={[0.1, -0.35, 0.28]}>
+            <mesh scale={[1.45, 0.78, 0.24]}>
+              <sphereGeometry args={[0.16, 12, 12]} />
+              <meshStandardMaterial
+                color={piece.color}
+                emissive={piece.color}
+                emissiveIntensity={0.2}
+                roughness={0.26}
+              />
+            </mesh>
+            <mesh position={[-0.08, -0.09, 0]} scale={[1.05, 0.58, 0.22]}>
+              <sphereGeometry args={[0.12, 10, 10]} />
+              <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+            </mesh>
+          </group>
+          {/* Right starlight wing */}
+          <group position={[0.22, 0.04, -0.03]} rotation={[0.1, 0.35, -0.28]}>
+            <mesh scale={[1.45, 0.78, 0.24]}>
+              <sphereGeometry args={[0.16, 12, 12]} />
+              <meshStandardMaterial
+                color={piece.color}
+                emissive={piece.color}
+                emissiveIntensity={0.2}
+                roughness={0.26}
+              />
+            </mesh>
+            <mesh position={[0.08, -0.09, 0]} scale={[1.05, 0.58, 0.22]}>
+              <sphereGeometry args={[0.12, 10, 10]} />
+              <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+            </mesh>
+          </group>
+          {/* Floating golden star center */}
+          <mesh position={[0, 0.05, -0.06]}>
+            <octahedronGeometry args={[0.065, 0]} />
+            <meshStandardMaterial
+              color="#FFD76B"
+              emissive="#FFD76B"
+              emissiveIntensity={0.35}
+              roughness={0.2}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'life-ring':
+      return (
+        <group position={[0, 0.44, -0.34]} rotation={[0.12, 0, 0]}>
+          {/* Pastel coral life preserver ring */}
+          <mesh>
+            <torusGeometry args={[0.17, 0.058, 12, 22]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          {/* 4 crisp white nautical bands */}
+          {[0, 1, 2, 3].map((i) => {
+            const a = (i / 4) * Math.PI * 2;
+            return (
+              <mesh
+                key={i}
+                position={[Math.cos(a) * 0.17, Math.sin(a) * 0.17, 0]}
+                rotation={[0, 0, a]}
+              >
+                <boxGeometry args={[0.12, 0.055, 0.12]} />
+                <meshStandardMaterial color={piece.accentColor} roughness={0.28} />
+              </mesh>
+            );
+          })}
+        </group>
+      );
+
+    case 'moon-pillow':
+      return (
+        <group position={[0, 0.46, -0.34]}>
+          {/* Soft lavender cloud puff cushion */}
+          <mesh position={[-0.1, -0.02, 0]} scale={[1.15, 0.85, 0.65]}>
+            <sphereGeometry args={[0.13, 12, 12]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.36} />
+          </mesh>
+          <mesh position={[0.1, -0.02, 0]} scale={[1.15, 0.85, 0.65]}>
+            <sphereGeometry args={[0.13, 12, 12]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.36} />
+          </mesh>
+          {/* Glowing crescent moon perched on top */}
+          <mesh position={[0, 0.08, -0.03]} rotation={[0, 0, 0.45]}>
+            <torusGeometry args={[0.11, 0.036, 10, 18, Math.PI * 1.35]} />
+            <meshStandardMaterial
+              color={piece.color}
+              emissive={piece.color}
+              emissiveIntensity={0.32}
+              roughness={0.24}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'snow-scarf':
+      return (
+        <group position={[0, 0.45, -0.32]}>
+          {/* Frosty pink ribbon bow */}
+          <mesh position={[-0.1, 0.02, 0]} scale={[1.2, 0.78, 0.55]}>
+            <sphereGeometry args={[0.085, 12, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          <mesh position={[0.1, 0.02, 0]} scale={[1.2, 0.78, 0.55]}>
+            <sphereGeometry args={[0.085, 12, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.32} />
+          </mesh>
+          {/* Trailing winter ribbons */}
+          <mesh position={[-0.06, -0.1, -0.02]} rotation={[0.25, 0, 0.24]}>
+            <boxGeometry args={[0.055, 0.18, 0.025]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          <mesh position={[0.06, -0.1, -0.02]} rotation={[0.25, 0, -0.24]}>
+            <boxGeometry args={[0.055, 0.18, 0.025]} />
+            <meshStandardMaterial color={piece.color} roughness={0.34} />
+          </mesh>
+          {/* Sparkling ice snowflake crystal center */}
+          <mesh position={[0, 0.02, -0.03]}>
+            <octahedronGeometry args={[0.062, 0]} />
+            <meshStandardMaterial
+              color={piece.accentColor}
+              emissive={piece.accentColor}
+              emissiveIntensity={0.3}
+              roughness={0.18}
+            />
+          </mesh>
+        </group>
+      );
+
+    case 'rose-bow':
+    default:
+      return (
+        <group position={[0, 0.45, -0.32]}>
+          {/* Oversized velvety rose bow */}
+          <mesh position={[-0.12, 0.02, 0]} rotation={[0, 0, 0.15]} scale={[1.3, 0.88, 0.55]}>
+            <sphereGeometry args={[0.095, 12, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.28} />
+          </mesh>
+          <mesh position={[0.12, 0.02, 0]} rotation={[0, 0, -0.15]} scale={[1.3, 0.88, 0.55]}>
+            <sphereGeometry args={[0.095, 12, 12]} />
+            <meshStandardMaterial color={piece.color} roughness={0.28} />
+          </mesh>
+          {/* Flowing ribbon streamers */}
+          <mesh position={[-0.07, -0.12, -0.01]} rotation={[0.2, 0, 0.2]}>
+            <boxGeometry args={[0.06, 0.2, 0.02]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          <mesh position={[0.07, -0.12, -0.01]} rotation={[0.2, 0, -0.2]}>
+            <boxGeometry args={[0.06, 0.2, 0.02]} />
+            <meshStandardMaterial color={piece.color} roughness={0.3} />
+          </mesh>
+          {/* Golden pearl center brooch */}
+          <mesh position={[0, 0.02, -0.02]}>
+            <sphereGeometry args={[0.056, 10, 10]} />
+            <meshStandardMaterial color={piece.accentColor} roughness={0.22} metalness={0.22} />
+          </mesh>
+        </group>
+      );
+  }
+}

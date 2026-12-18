@@ -1,0 +1,659 @@
+import { useMemo, useRef } from 'react';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
+import { ISLANDS } from '../data/catalog';
+import { useGameStore } from '../store/useGameStore';
+import type { IslandPalette } from '../types/game';
+
+interface TreePlacement {
+  pos: [number, number, number];
+  scale: number;
+  colorKey: 'treeA' | 'treeB' | 'treeC';
+  phase: number;
+}
+
+const TREE_PLACEMENTS: TreePlacement[] = [
+  { pos: [-3.9, 0.22, -1.6], scale: 1.05, colorKey: 'treeA', phase: 0.2 },
+  { pos: [-3.1, 0.42, -3.35], scale: 0.92, colorKey: 'treeB', phase: 1.1 },
+  { pos: [1.35, 0.36, -3.5], scale: 1.12, colorKey: 'treeB', phase: 2.3 },
+  { pos: [3.25, 0.25, -2.1], scale: 0.96, colorKey: 'treeA', phase: 3.1 },
+  { pos: [3.9, 0.16, 0.15], scale: 0.88, colorKey: 'treeC', phase: 4.0 },
+  { pos: [-3.65, 0.08, 1.35], scale: 0.86, colorKey: 'treeC', phase: 5.2 },
+];
+
+const COBBLESTONES: { pos: [number, number]; scale: [number, number]; rot: number }[] = [
+  { pos: [-1.1, -0.55], scale: [0.34, 0.25], rot: 0.15 },
+  { pos: [-0.82, -0.05], scale: [0.31, 0.24], rot: -0.2 },
+  { pos: [-0.45, 0.42], scale: [0.35, 0.26], rot: 0.28 },
+  { pos: [-0.05, 0.92], scale: [0.34, 0.25], rot: -0.1 },
+  { pos: [0.38, 1.42], scale: [0.32, 0.24], rot: 0.35 },
+  { pos: [0.76, 1.95], scale: [0.36, 0.26], rot: -0.22 },
+  { pos: [1.18, 2.48], scale: [0.32, 0.24], rot: 0.18 },
+  { pos: [1.55, 3.02], scale: [0.34, 0.25], rot: -0.12 },
+];
+
+const FLOWER_SPOTS: { pos: [number, number, number]; colorIdx: 0 | 1 | 2; scale: number }[] = [
+  { pos: [-2.4, 0.04, 1.2], colorIdx: 0, scale: 1.0 },
+  { pos: [-2.05, 0.04, 1.55], colorIdx: 1, scale: 0.85 },
+  { pos: [-1.85, 0.04, 0.95], colorIdx: 2, scale: 0.9 },
+  { pos: [2.15, 0.04, 0.8], colorIdx: 0, scale: 1.05 },
+  { pos: [2.45, 0.04, 1.15], colorIdx: 2, scale: 0.85 },
+  { pos: [1.85, 0.04, 1.35], colorIdx: 1, scale: 0.95 },
+  { pos: [0.65, 0.04, -1.65], colorIdx: 0, scale: 0.92 },
+  { pos: [1.05, 0.04, -1.45], colorIdx: 1, scale: 0.88 },
+  { pos: [-0.35, 0.04, 2.75], colorIdx: 2, scale: 0.95 },
+  { pos: [-0.72, 0.04, 2.48], colorIdx: 0, scale: 0.82 },
+  { pos: [2.85, 0.04, -0.65], colorIdx: 1, scale: 0.9 },
+  { pos: [-2.8, 0.04, -0.45], colorIdx: 2, scale: 0.9 },
+];
+
+const STARLIGHT_LANTERN_SPOTS: [number, number, number][] = [
+  [-1.65, 0.02, 0.42],
+  [1.35, 0.02, 1.78],
+  [2.52, 0.02, 3.68],
+  [-1.55, 0.02, 2.15],
+];
+
+const LAGOON_STAR_ORBS: { pos: [number, number, number]; color: string; phase: number }[] = [
+  { pos: [-5.6, 0.15, 4.1], color: '#FFE89E', phase: 0.3 },
+  { pos: [5.9, 0.22, 3.2], color: '#B4F2FF', phase: 1.4 },
+  { pos: [6.4, 0.18, -2.5], color: '#FFE89E', phase: 2.6 },
+  { pos: [-6.2, 0.25, -2.9], color: '#F6C2FF', phase: 3.8 },
+  { pos: [0.2, 0.14, 6.6], color: '#B4F2FF', phase: 4.7 },
+  { pos: [-2.8, 0.2, 6.1], color: '#FFE89E', phase: 5.5 },
+];
+
+export function IslandWorld() {
+  const activeIslandId = useGameStore((s) => s.activeIslandId);
+  const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
+  const walkMarker = useGameStore((s) => s.walkMarker);
+
+  const island = useMemo(
+    () => ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0],
+    [activeIslandId]
+  );
+  const palette = island.palette;
+
+  const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
+  const foamRef = useRef<THREE.Mesh>(null);
+  const cloudGroupRef = useRef<THREE.Group>(null);
+  const smokeGroupRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (foamRef.current) {
+      const pulse = 1 + Math.sin(t * 1.4) * 0.018;
+      foamRef.current.scale.set(pulse, pulse, 1);
+    }
+    if (cloudGroupRef.current) {
+      cloudGroupRef.current.children.forEach((cloud, i) => {
+        cloud.position.x = Math.sin(t * 0.14 + i * 2.1) * 5.8;
+        cloud.position.y = 4.6 + Math.sin(t * 0.6 + i) * 0.18 + (i % 2) * 0.65;
+      });
+    }
+    if (smokeGroupRef.current) {
+      smokeGroupRef.current.children.forEach((puff, i) => {
+        const cycle = (t * 0.45 + i * 0.33) % 1;
+        puff.position.y = cycle * 0.95;
+        puff.position.x = Math.sin(cycle * Math.PI * 2 + i) * 0.09;
+        const s = 0.06 + Math.sin(cycle * Math.PI) * 0.09;
+        puff.scale.setScalar(Math.max(0.01, s));
+      });
+    }
+  });
+
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    pointerDownPos.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (pointerDownPos.current) {
+      const moved = Math.hypot(
+        e.clientX - pointerDownPos.current.x,
+        e.clientY - pointerDownPos.current.y
+      );
+      if (moved > 10) return; // Was an orbit/pan gesture, not a tap
+    }
+
+    let x = e.point.x;
+    let z = e.point.z;
+
+    // Keep within walkable island circle
+    const distFromCenter = Math.hypot(x, z);
+    const maxRadius = 4.25;
+    if (distFromCenter > maxRadius) {
+      x = (x / distFromCenter) * maxRadius;
+      z = (z / distFromCenter) * maxRadius;
+    }
+
+    // Gently nudge outside cottage footprint around (-1.55, -2.0)
+    const cx = -1.55;
+    const cz = -2.0;
+    const dc = Math.hypot(x - cx, z - cz);
+    if (dc < 1.55) {
+      const nx = dc > 0.001 ? (x - cx) / dc : 0.4;
+      const nz = dc > 0.001 ? (z - cz) / dc : 0.9;
+      x = cx + nx * 1.6;
+      z = cz + nz * 1.6;
+    }
+
+    setAvatarTarget([x, 0, z]);
+  };
+
+  return (
+    <group>
+      {/* Pastel Ocean Water */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.42, 0]}>
+        <circleGeometry args={[32, 36]} />
+        <meshStandardMaterial color={palette.water} roughness={0.22} metalness={0.04} />
+      </mesh>
+
+      {/* Soft Shore Foam Ring */}
+      <mesh ref={foamRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.39, 0]}>
+        <ringGeometry args={[5.95, 6.55, 42]} />
+        <meshBasicMaterial color={palette.waterFoam} transparent opacity={0.78} />
+      </mesh>
+
+      {/* Pastel Sandy Beach Rim */}
+      <mesh position={[0, -0.34, 0]}>
+        <cylinderGeometry args={[5.85, 6.25, 0.34, 38]} />
+        <meshStandardMaterial color={palette.sand} roughness={0.42} />
+      </mesh>
+
+      {/* Main Walkable Grassy Island Plateau */}
+      <mesh
+        position={[0, -0.14, 0]}
+        onPointerDown={handlePointerDown}
+        onClick={handleGroundClick}
+      >
+        <cylinderGeometry args={[5.05, 5.45, 0.3, 38]} />
+        <meshStandardMaterial color={palette.grass} roughness={0.38} />
+      </mesh>
+
+      {/* Rounded Grassy Hills Framing the Back & Sides */}
+      <mesh position={[-3.2, -0.05, -2.7]} scale={[2.3, 0.95, 2.0]}>
+        <sphereGeometry args={[1, 20, 14]} />
+        <meshStandardMaterial color={palette.hill} roughness={0.4} />
+      </mesh>
+      <mesh position={[1.8, -0.08, -3.1]} scale={[2.5, 1.05, 2.1]}>
+        <sphereGeometry args={[1, 20, 14]} />
+        <meshStandardMaterial color={palette.hill} roughness={0.4} />
+      </mesh>
+      <mesh position={[3.65, -0.12, -1.2]} scale={[1.7, 0.72, 1.8]}>
+        <sphereGeometry args={[1, 18, 12]} />
+        <meshStandardMaterial color={palette.grass} roughness={0.4} />
+      </mesh>
+      <mesh position={[-3.85, -0.14, 0.5]} scale={[1.5, 0.62, 1.7]}>
+        <sphereGeometry args={[1, 18, 12]} />
+        <meshStandardMaterial color={palette.hill} roughness={0.4} />
+      </mesh>
+
+      {/* Cobblestone Path */}
+      {COBBLESTONES.map((stone, idx) => (
+        <mesh
+          key={idx}
+          position={[stone.pos[0], 0.025, stone.pos[1]]}
+          rotation={[0, stone.rot, 0]}
+          scale={[stone.scale[0], 0.05, stone.scale[1]]}
+        >
+          <cylinderGeometry args={[1, 1.08, 1, 10]} />
+          <meshStandardMaterial color={palette.cobble} roughness={0.44} />
+        </mesh>
+      ))}
+
+      {/* Cozy Cottage */}
+      <CozyCottage palette={palette} smokeGroupRef={smokeGroupRef} />
+
+      {/* Puffy Pastel Trees */}
+      {TREE_PLACEMENTS.map((tree, idx) => (
+        <PuffyTree
+          key={idx}
+          position={tree.pos}
+          scale={tree.scale}
+          foliageColor={palette[tree.colorKey]}
+          trunkColor={palette.trunk}
+          phase={tree.phase}
+        />
+      ))}
+
+      {/* Tiny Pastel Flowers */}
+      {FLOWER_SPOTS.map((fl, idx) => (
+        <TinyFlower
+          key={idx}
+          position={fl.pos}
+          petalColor={palette.flowerColors[fl.colorIdx]}
+          scale={fl.scale}
+        />
+      ))}
+
+      {/* Island-Specific Subtle Accent Props */}
+      {activeIslandId === 'starlight-lagoon' && <StarlightLagoonAccents />}
+      {activeIslandId === 'matcha-meadow' && <MatchaMeadowAccents />}
+
+      {/* Cute Wooden Pier on Front-Right Beach */}
+      <group position={[2.25, -0.12, 4.45]} rotation={[0, 0.45, 0]}>
+        {[0, 0.38, 0.76, 1.14].map((zOff, i) => (
+          <mesh key={i} position={[0, 0, zOff]}>
+            <boxGeometry args={[1.15, 0.08, 0.3]} />
+            <meshStandardMaterial color="#DFBA98" roughness={0.44} />
+          </mesh>
+        ))}
+        {[
+          [-0.48, -0.16, 0.1],
+          [0.48, -0.16, 0.1],
+          [-0.48, -0.16, 1.08],
+          [0.48, -0.16, 1.08],
+        ].map((p, i) => (
+          <mesh key={i} position={p as [number, number, number]}>
+            <cylinderGeometry args={[0.07, 0.08, 0.45, 8]} />
+            <meshStandardMaterial color="#C59C79" roughness={0.46} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Tap-to-Walk Ground Ring Feedback */}
+      {walkMarker && <WalkRipple x={walkMarker.x} z={walkMarker.z} nonce={walkMarker.nonce} />}
+
+      {/* Drifting Pastel Sky Clouds */}
+      <group ref={cloudGroupRef}>
+        {[-5.5, -1.8, 2.4, 5.2].map((z, idx) => (
+          <group key={idx} position={[0, 4.8, -6.5 + (idx % 2) * 2.2]}>
+            <mesh position={[0, 0, z * 0.2]}>
+              <sphereGeometry args={[0.62, 12, 12]} />
+              <meshBasicMaterial color="#FFFFFF" transparent opacity={0.85} />
+            </mesh>
+            <mesh position={[-0.52, -0.08, z * 0.2]}>
+              <sphereGeometry args={[0.44, 12, 12]} />
+              <meshBasicMaterial color="#FFFFFF" transparent opacity={0.85} />
+            </mesh>
+            <mesh position={[0.52, -0.06, z * 0.2]}>
+              <sphereGeometry args={[0.46, 12, 12]} />
+              <meshBasicMaterial color="#FFFFFF" transparent opacity={0.85} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+function StarlightLagoonAccents() {
+  const orbsRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (orbsRef.current) {
+      orbsRef.current.children.forEach((child, idx) => {
+        const orb = LAGOON_STAR_ORBS[idx];
+        if (!orb) return;
+        child.position.y = orb.pos[1] + Math.sin(t * 1.6 + orb.phase) * 0.14;
+        child.rotation.y = t * 0.9 + orb.phase;
+      });
+    }
+  });
+
+  return (
+    <group>
+      {/* Glowing Starlight Lantern Posts */}
+      {STARLIGHT_LANTERN_SPOTS.map((pos, idx) => (
+        <group key={idx} position={pos}>
+          {/* Slender twilight lantern post */}
+          <mesh position={[0, 0.34, 0]}>
+            <cylinderGeometry args={[0.032, 0.042, 0.68, 8]} />
+            <meshStandardMaterial color="#8A7AA8" roughness={0.4} />
+          </mesh>
+          {/* Curved lantern cap */}
+          <mesh position={[0, 0.72, 0]}>
+            <coneGeometry args={[0.14, 0.12, 10]} />
+            <meshStandardMaterial color="#7C70D8" roughness={0.32} />
+          </mesh>
+          {/* Warm glowing starlight orb */}
+          <mesh position={[0, 0.6, 0]}>
+            <sphereGeometry args={[0.09, 12, 12]} />
+            <meshStandardMaterial
+              color="#FFF4B8"
+              emissive="#FFE380"
+              emissiveIntensity={0.85}
+              roughness={0.18}
+            />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Floating Starlight Lagoon Orbs over water */}
+      <group ref={orbsRef}>
+        {LAGOON_STAR_ORBS.map((orb, idx) => (
+          <mesh key={idx} position={orb.pos}>
+            <octahedronGeometry args={[0.13, 0]} />
+            <meshStandardMaterial
+              color={orb.color}
+              emissive={orb.color}
+              emissiveIntensity={0.65}
+              roughness={0.2}
+            />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+function MatchaMeadowAccents() {
+  return (
+    <group>
+      {/* Cozy Matcha Tea Table Set on flat grass clearing */}
+      <group position={[1.45, 0.02, 0.35]} rotation={[0, -0.45, 0]}>
+        {/* Flat garden tatami stone pad */}
+        <mesh position={[0, 0.015, 0]}>
+          <cylinderGeometry args={[0.72, 0.76, 0.04, 16]} />
+          <meshStandardMaterial color="#EDE5D2" roughness={0.46} />
+        </mesh>
+
+        {/* Low wooden tea table */}
+        <mesh position={[0, 0.22, 0]}>
+          <cylinderGeometry args={[0.38, 0.4, 0.06, 16]} />
+          <meshStandardMaterial color="#C89F78" roughness={0.4} />
+        </mesh>
+        {[
+          [-0.2, 0.11, -0.2],
+          [0.2, 0.11, -0.2],
+          [-0.2, 0.11, 0.2],
+          [0.2, 0.11, 0.2],
+        ].map((leg, i) => (
+          <mesh key={i} position={leg as [number, number, number]}>
+            <cylinderGeometry args={[0.03, 0.034, 0.2, 8]} />
+            <meshStandardMaterial color="#B18762" roughness={0.44} />
+          </mesh>
+        ))}
+
+        {/* Ceramic matcha teapot */}
+        <mesh position={[-0.08, 0.32, -0.04]} scale={[1.05, 0.88, 1.05]}>
+          <sphereGeometry args={[0.09, 12, 10]} />
+          <meshStandardMaterial color="#7FA86E" roughness={0.28} />
+        </mesh>
+        <mesh position={[-0.08, 0.405, -0.04]}>
+          <sphereGeometry args={[0.025, 8, 8]} />
+          <meshStandardMaterial color="#FFFBF0" roughness={0.26} />
+        </mesh>
+
+        {/* Two tiny cream teacups */}
+        <mesh position={[0.13, 0.29, 0.07]}>
+          <cylinderGeometry args={[0.045, 0.036, 0.07, 10]} />
+          <meshStandardMaterial color="#FFFBF2" roughness={0.26} />
+        </mesh>
+        <mesh position={[0.05, 0.29, 0.16]}>
+          <cylinderGeometry args={[0.045, 0.036, 0.07, 10]} />
+          <meshStandardMaterial color="#FFFBF2" roughness={0.26} />
+        </mesh>
+
+        {/* Two pastel zabuton cushions */}
+        <mesh position={[-0.52, 0.06, 0.02]} scale={[1, 0.42, 1]}>
+          <boxGeometry args={[0.3, 0.14, 0.3]} />
+          <meshStandardMaterial color="#FFB8CE" roughness={0.38} />
+        </mesh>
+        <mesh position={[0.52, 0.06, -0.02]} scale={[1, 0.42, 1]}>
+          <boxGeometry args={[0.3, 0.14, 0.3]} />
+          <meshStandardMaterial color="#FFE8A3" roughness={0.38} />
+        </mesh>
+      </group>
+
+      {/* Extra stepping stones leading from main path to tea corner */}
+      {[
+        { pos: [0.52, 0.025, 0.78], scale: [0.25, 0.04, 0.2] },
+        { pos: [0.92, 0.025, 0.58], scale: [0.24, 0.04, 0.19] },
+      ].map((st, idx) => (
+        <mesh
+          key={idx}
+          position={st.pos as [number, number, number]}
+          scale={st.scale as [number, number, number]}
+        >
+          <cylinderGeometry args={[1, 1.05, 1, 10]} />
+          <meshStandardMaterial color="#EAE1CE" roughness={0.45} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+function CozyCottage({
+  palette,
+  smokeGroupRef,
+}: {
+  palette: IslandPalette;
+  smokeGroupRef: React.RefObject<THREE.Group | null>;
+}) {
+  return (
+    <group position={[-1.55, 0.02, -2.0]} rotation={[0, 0.34, 0]}>
+      {/* Soft blob shadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <circleGeometry args={[1.48, 24]} />
+        <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
+      </mesh>
+
+      {/* Stone foundation base */}
+      <mesh position={[0, 0.14, 0]}>
+        <cylinderGeometry args={[1.22, 1.28, 0.28, 16]} />
+        <meshStandardMaterial color={palette.cobble} roughness={0.42} />
+      </mesh>
+
+      {/* Warm cream rounded cottage wall */}
+      <mesh position={[0, 0.88, 0]}>
+        <cylinderGeometry args={[1.12, 1.18, 1.24, 18]} />
+        <meshStandardMaterial color={palette.wall} roughness={0.34} />
+      </mesh>
+
+      {/* Cozy pastel cone/dome roof */}
+      <mesh position={[0, 1.98, 0]}>
+        <coneGeometry args={[1.48, 1.18, 20]} />
+        <meshStandardMaterial color={palette.roof} roughness={0.32} />
+      </mesh>
+
+      {/* Cream scalloped roof trim */}
+      <mesh position={[0, 1.44, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[1.38, 0.095, 10, 26]} />
+        <meshStandardMaterial color={palette.roofTrim} roughness={0.3} />
+      </mesh>
+
+      {/* Cute finial on roof peak */}
+      <mesh position={[0, 2.58, 0]}>
+        <sphereGeometry args={[0.13, 12, 12]} />
+        <meshStandardMaterial color="#FFE082" roughness={0.25} />
+      </mesh>
+
+      {/* Chimney + animated pastel smoke puffs */}
+      <group position={[0.62, 1.95, -0.35]}>
+        <mesh>
+          <cylinderGeometry args={[0.16, 0.19, 0.62, 10]} />
+          <meshStandardMaterial color={palette.wall} roughness={0.38} />
+        </mesh>
+        <mesh position={[0, 0.31, 0]}>
+          <cylinderGeometry args={[0.2, 0.18, 0.1, 10]} />
+          <meshStandardMaterial color={palette.roof} roughness={0.35} />
+        </mesh>
+        <group ref={smokeGroupRef} position={[0, 0.42, 0]}>
+          {[0, 1, 2].map((i) => (
+            <mesh key={i}>
+              <sphereGeometry args={[1, 10, 10]} />
+              <meshBasicMaterial color="#FFFDF9" transparent opacity={0.78} />
+            </mesh>
+          ))}
+        </group>
+      </group>
+
+      {/* Arched pastel door */}
+      <group position={[0, 0.62, 1.17]}>
+        <mesh>
+          <boxGeometry args={[0.52, 0.72, 0.2]} />
+          <meshStandardMaterial color={palette.door} roughness={0.3} />
+        </mesh>
+        <mesh position={[0, 0.36, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.26, 0.26, 0.2, 14]} />
+          <meshStandardMaterial color={palette.door} roughness={0.3} />
+        </mesh>
+        {/* Gold doorknob */}
+        <mesh position={[0.16, -0.02, 0.12]}>
+          <sphereGeometry args={[0.045, 10, 10]} />
+          <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.18} />
+        </mesh>
+        {/* Welcome stoop */}
+        <mesh position={[0, -0.44, 0.2]}>
+          <boxGeometry args={[0.74, 0.14, 0.38]} />
+          <meshStandardMaterial color={palette.cobble} roughness={0.42} />
+        </mesh>
+      </group>
+
+      {/* Warm Glowing Round Windows */}
+      {[-0.78, 0.78].map((xPos, i) => (
+        <group key={i} position={[xPos, 0.92, 0.82]} rotation={[0, xPos < 0 ? -0.62 : 0.62, 0]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.22, 0.22, 0.08, 16]} />
+            <meshStandardMaterial color={palette.roofTrim} roughness={0.3} />
+          </mesh>
+          <mesh position={[0, 0, 0.035]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.17, 0.17, 0.04, 16]} />
+            <meshStandardMaterial
+              color="#FFF0B8"
+              emissive="#FFE28A"
+              emissiveIntensity={0.45}
+              roughness={0.2}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+function PuffyTree({
+  position,
+  scale,
+  foliageColor,
+  trunkColor,
+  phase,
+}: {
+  position: [number, number, number];
+  scale: number;
+  foliageColor: string;
+  trunkColor: string;
+  phase: number;
+}) {
+  const crownRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    if (!crownRef.current) return;
+    const t = state.clock.elapsedTime;
+    crownRef.current.rotation.z = Math.sin(t * 1.3 + phase) * 0.04;
+    crownRef.current.rotation.x = Math.cos(t * 1.1 + phase) * 0.03;
+  });
+
+  return (
+    <group position={position} scale={scale}>
+      {/* Soft blob shadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+        <circleGeometry args={[0.75, 16]} />
+        <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
+      </mesh>
+
+      {/* Rounded trunk */}
+      <mesh position={[0, 0.55, 0]}>
+        <cylinderGeometry args={[0.14, 0.21, 1.1, 10]} />
+        <meshStandardMaterial color={trunkColor} roughness={0.45} />
+      </mesh>
+
+      {/* Fluffy 4-puff canopy */}
+      <group ref={crownRef} position={[0, 1.25, 0]}>
+        <mesh position={[0, 0.18, 0]}>
+          <sphereGeometry args={[0.62, 16, 14]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+        <mesh position={[-0.42, -0.05, 0.22]}>
+          <sphereGeometry args={[0.45, 14, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+        <mesh position={[0.44, -0.04, 0.18]}>
+          <sphereGeometry args={[0.46, 14, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+        <mesh position={[0.04, -0.02, -0.38]}>
+          <sphereGeometry args={[0.44, 14, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+function TinyFlower({
+  position,
+  petalColor,
+  scale,
+}: {
+  position: [number, number, number];
+  petalColor: string;
+  scale: number;
+}) {
+  return (
+    <group position={position} scale={scale}>
+      <mesh position={[0, 0.05, 0]}>
+        <cylinderGeometry args={[0.015, 0.018, 0.12, 6]} />
+        <meshStandardMaterial color="#7EC892" roughness={0.4} />
+      </mesh>
+      <group position={[0, 0.12, 0]} rotation={[0.2, 0, 0]}>
+        {[0, 1, 2, 3, 4].map((i) => {
+          const angle = (i / 5) * Math.PI * 2;
+          return (
+            <mesh
+              key={i}
+              position={[Math.cos(angle) * 0.055, 0, Math.sin(angle) * 0.055]}
+              scale={[1, 0.55, 1]}
+            >
+              <sphereGeometry args={[0.042, 8, 8]} />
+              <meshStandardMaterial color={petalColor} roughness={0.3} />
+            </mesh>
+          );
+        })}
+        <mesh position={[0, 0.015, 0]}>
+          <sphereGeometry args={[0.036, 8, 8]} />
+          <meshStandardMaterial color="#FFE169" roughness={0.28} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+function WalkRipple({ x, z, nonce }: { x: number; z: number; nonce: number }) {
+  const ringRef = useRef<THREE.Mesh>(null);
+  const ageRef = useRef(0);
+  const lastNonce = useRef(nonce);
+
+  useFrame((_, rawDelta) => {
+    if (nonce !== lastNonce.current) {
+      lastNonce.current = nonce;
+      ageRef.current = 0;
+    }
+    const delta = Math.min(rawDelta, 0.05);
+    ageRef.current += delta;
+    const mesh = ringRef.current;
+    if (!mesh) return;
+
+    const duration = 0.75;
+    if (ageRef.current > duration) {
+      mesh.visible = false;
+      return;
+    }
+    mesh.visible = true;
+    const p = ageRef.current / duration;
+    const s = 0.45 + p * 0.95;
+    mesh.scale.set(s, s, 1);
+    const mat = mesh.material as THREE.MeshBasicMaterial;
+    mat.opacity = (1 - p) * 0.85;
+  });
+
+  return (
+    <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[x, 0.03, z]}>
+      <ringGeometry args={[0.24, 0.34, 24]} />
+      <meshBasicMaterial color="#FFFDF9" transparent opacity={0.85} depthWrite={false} />
+    </mesh>
+  );
+}

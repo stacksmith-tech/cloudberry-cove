@@ -1,0 +1,15 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+
+# Local environment secrets (never commit!)
+.env
+.env.local
+.env.*.local
+
+# Editor & OS files
+.DS_Store
+*.local
+*.log
+tmp-chrome-profile/
