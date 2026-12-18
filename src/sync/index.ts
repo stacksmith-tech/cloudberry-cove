@@ -18,10 +18,10 @@ function getSupabaseEnv(): { url: string; anonKey: string } | null {
     typeof import.meta.env.VITE_SUPABASE_URL === 'string'
       ? import.meta.env.VITE_SUPABASE_URL.trim()
       : '';
-  const anonKey =
-    typeof import.meta.env.VITE_SUPABASE_ANON_KEY === 'string'
-      ? import.meta.env.VITE_SUPABASE_ANON_KEY.trim()
-      : '';
+  const rawKey =
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+    import.meta.env.VITE_SUPABASE_ANON_KEY;
+  const anonKey = typeof rawKey === 'string' ? rawKey.trim() : '';
 
   if (!url || !anonKey) return null;
   return { url, anonKey };
