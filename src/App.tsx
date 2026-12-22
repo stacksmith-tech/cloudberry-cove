@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { ActiveQuestCard } from './components/ActiveQuestCard';
+import { AmbientAudioController } from './components/AmbientAudioController';
 import { BottomDock } from './components/BottomDock';
 import { ConfettiBurst } from './components/ConfettiBurst';
 import { CottageDecorSheet } from './components/CottageDecorSheet';
@@ -94,6 +95,7 @@ export function App() {
   if (viewMode === 'partner') {
     return (
       <div className="relative h-[100dvh] w-full overflow-hidden">
+        <AmbientAudioController />
         <PartnerModeView />
         <ConfettiBurst />
       </div>
@@ -108,6 +110,9 @@ export function App() {
 
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
+      {/* Procedural Chill Music & Ambient Soundscape Engine */}
+      <AmbientAudioController />
+
       {/* 3D Interactive Pastel Island World or Cottage Interior */}
       <IslandCanvas />
 

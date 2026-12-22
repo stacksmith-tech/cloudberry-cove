@@ -1,28 +1,28 @@
-let audioCtx: AudioContext | null = null;
+let sharedAudioCtx: AudioContext | null = null;
 
-function getAudioContext(): AudioContext | null {
+export function getSharedAudioContext(allowCreate = true): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!audioCtx) {
+  if (!sharedAudioCtx && allowCreate) {
     const Ctor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
     try {
-      audioCtx = new Ctor();
+      sharedAudioCtx = new Ctor();
     } catch {
       return null;
     }
   }
-  if (audioCtx.state === 'suspended') {
-    void audioCtx.resume().catch(() => {});
+  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+    void sharedAudioCtx.resume().catch(() => {});
   }
-  return audioCtx;
+  return sharedAudioCtx;
 }
 
 /** Soft pastel chime chord played on quest completion or unlock */
 export function playCozyChime(enabled: boolean) {
   if (!enabled) return;
-  const ctx = getAudioContext();
+  const ctx = getSharedAudioContext(true);
   if (!ctx) return;
 
   const now = ctx.currentTime;
@@ -35,7 +35,7 @@ export function playCozyChime(enabled: boolean) {
     osc.frequency.setValueAtTime(freq, now + idx * 0.065);
 
     gain.gain.setValueAtTime(0.0001, now + idx * 0.065);
-    gain.gain.exponentialRampToValueAtTime(0.09, now + idx * 0.065 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.085, now + idx * 0.065 + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.065 + 0.38);
 
     osc.connect(gain);

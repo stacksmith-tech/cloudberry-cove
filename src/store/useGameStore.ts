@@ -64,6 +64,12 @@ export interface GameStore extends PersistedGameState {
   viewMode: ViewMode;
   realtimeConnected: boolean;
 
+  // Device-local audio mixer preferences (stored per device in localStorage)
+  musicEnabled: boolean;
+  ambientEnabled: boolean;
+  musicVolume: number; // 0..1
+  ambientVolume: number; // 0..1
+
   // Ephemeral UI & 3D runtime state
   hydrated: boolean;
   activeTab: TabId;
@@ -93,6 +99,11 @@ export interface GameStore extends PersistedGameState {
   togglePartnerMode: () => void;
   setPartnerName: (name: string) => void;
   toggleSound: () => void;
+  toggleMusic: () => void;
+  toggleAmbient: () => void;
+  setMusicVolume: (volume: number) => void;
+  setAmbientVolume: (volume: number) => void;
+  toggleAudioQuick: () => void;
 
   // Quests & Partner Manager actions
   completeQuest: (questId: string) => void;
@@ -466,6 +477,55 @@ export function getActiveQuest(quests: Quest[], partnerMode: boolean): Quest | n
   return passedOnly ?? null;
 }
 
+const AUDIO_PREFS_KEY = 'cloudberry_audio_prefs_v1';
+
+interface LocalAudioPrefs {
+  musicEnabled: boolean;
+  ambientEnabled: boolean;
+  musicVolume: number;
+  ambientVolume: number;
+}
+
+function loadLocalAudioPrefs(): LocalAudioPrefs {
+  const defaults: LocalAudioPrefs = {
+    musicEnabled: true,
+    ambientEnabled: true,
+    musicVolume: 0.55,
+    ambientVolume: 0.45,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(AUDIO_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<LocalAudioPrefs>;
+    return {
+      musicEnabled: typeof parsed.musicEnabled === 'boolean' ? parsed.musicEnabled : defaults.musicEnabled,
+      ambientEnabled:
+        typeof parsed.ambientEnabled === 'boolean' ? parsed.ambientEnabled : defaults.ambientEnabled,
+      musicVolume:
+        typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume)
+          ? Math.max(0, Math.min(1, parsed.musicVolume))
+          : defaults.musicVolume,
+      ambientVolume:
+        typeof parsed.ambientVolume === 'number' && Number.isFinite(parsed.ambientVolume)
+          ? Math.max(0, Math.min(1, parsed.ambientVolume))
+          : defaults.ambientVolume,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveLocalAudioPrefs(prefs: LocalAudioPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore Safari private browsing restrictions
+  }
+}
+
+const initialAudioPrefs = loadLocalAudioPrefs();
 const initial = createInitialPersistedState();
 const initialConfiguredSupabase = isSupabaseConfigured();
 
@@ -625,6 +685,11 @@ export const useGameStore = create<GameStore>((set, get) => {
     userRole: 'player',
     viewMode: getViewModeFromUrl(),
     realtimeConnected: false,
+
+    musicEnabled: initialAudioPrefs.musicEnabled,
+    ambientEnabled: initialAudioPrefs.ambientEnabled,
+    musicVolume: initialAudioPrefs.musicVolume,
+    ambientVolume: initialAudioPrefs.ambientVolume,
 
     hydrated: false,
     activeTab: 'explore',
@@ -914,6 +979,72 @@ export const useGameStore = create<GameStore>((set, get) => {
     toggleSound: () => {
       set((prev) => ({ soundEnabled: !prev.soundEnabled, updatedAt: Date.now() }));
       persistLocal(get());
+    },
+
+    toggleMusic: () => {
+      const next = !get().musicEnabled;
+      set({ musicEnabled: next });
+      const s = get();
+      saveLocalAudioPrefs({
+        musicEnabled: s.musicEnabled,
+        ambientEnabled: s.ambientEnabled,
+        musicVolume: s.musicVolume,
+        ambientVolume: s.ambientVolume,
+      });
+    },
+
+    toggleAmbient: () => {
+      const next = !get().ambientEnabled;
+      set({ ambientEnabled: next });
+      const s = get();
+      saveLocalAudioPrefs({
+        musicEnabled: s.musicEnabled,
+        ambientEnabled: s.ambientEnabled,
+        musicVolume: s.musicVolume,
+        ambientVolume: s.ambientVolume,
+      });
+    },
+
+    setMusicVolume: (volume) => {
+      const clamped = Math.max(0, Math.min(1, volume));
+      set({ musicVolume: clamped, musicEnabled: clamped > 0 ? true : get().musicEnabled });
+      const s = get();
+      saveLocalAudioPrefs({
+        musicEnabled: s.musicEnabled,
+        ambientEnabled: s.ambientEnabled,
+        musicVolume: s.musicVolume,
+        ambientVolume: s.ambientVolume,
+      });
+    },
+
+    setAmbientVolume: (volume) => {
+      const clamped = Math.max(0, Math.min(1, volume));
+      set({ ambientVolume: clamped, ambientEnabled: clamped > 0 ? true : get().ambientEnabled });
+      const s = get();
+      saveLocalAudioPrefs({
+        musicEnabled: s.musicEnabled,
+        ambientEnabled: s.ambientEnabled,
+        musicVolume: s.musicVolume,
+        ambientVolume: s.ambientVolume,
+      });
+    },
+
+    toggleAudioQuick: () => {
+      const s = get();
+      const anyPlaying = s.musicEnabled || s.ambientEnabled;
+      const nextEnabled = !anyPlaying;
+      set({
+        musicEnabled: nextEnabled,
+        ambientEnabled: nextEnabled,
+        toast: pushToast(nextEnabled ? 'Chill music & island ambience on 🎵' : 'Audio muted'),
+      });
+      const updated = get();
+      saveLocalAudioPrefs({
+        musicEnabled: updated.musicEnabled,
+        ambientEnabled: updated.ambientEnabled,
+        musicVolume: updated.musicVolume,
+        ambientVolume: updated.ambientVolume,
+      });
     },
 
     completeQuest: (questId) => {

@@ -4,13 +4,16 @@ import {
   CloudOff,
   HeartHandshake,
   LogOut,
+  Music,
   RotateCcw,
   Users,
   Volume2,
   VolumeX,
+  Waves,
   X,
 } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
+import { cozyAudioEngine, ISLAND_MUSIC_THEMES } from '../utils/ambientAudio';
 
 export function SettingsModal() {
   const open = useGameStore((s) => s.settingsOpen);
@@ -18,6 +21,12 @@ export function SettingsModal() {
   const partnerMode = useGameStore((s) => s.partnerMode);
   const partnerName = useGameStore((s) => s.partnerName);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const musicEnabled = useGameStore((s) => s.musicEnabled);
+  const ambientEnabled = useGameStore((s) => s.ambientEnabled);
+  const musicVolume = useGameStore((s) => s.musicVolume);
+  const ambientVolume = useGameStore((s) => s.ambientVolume);
+  const activeIslandId = useGameStore((s) => s.activeIslandId);
+  const sceneLocation = useGameStore((s) => s.sceneLocation);
   const syncMode = useGameStore((s) => s.syncMode);
   const realtimeConnected = useGameStore((s) => s.realtimeConnected);
   const userRole = useGameStore((s) => s.userRole);
@@ -25,11 +34,17 @@ export function SettingsModal() {
   const togglePartnerMode = useGameStore((s) => s.togglePartnerMode);
   const setPartnerName = useGameStore((s) => s.setPartnerName);
   const toggleSound = useGameStore((s) => s.toggleSound);
+  const toggleMusic = useGameStore((s) => s.toggleMusic);
+  const toggleAmbient = useGameStore((s) => s.toggleAmbient);
+  const setMusicVolume = useGameStore((s) => s.setMusicVolume);
+  const setAmbientVolume = useGameStore((s) => s.setAmbientVolume);
   const setViewMode = useGameStore((s) => s.setViewMode);
   const signOut = useGameStore((s) => s.signOut);
   const resetAllProgress = useGameStore((s) => s.resetAllProgress);
 
   if (!open) return null;
+
+  const musicTheme = ISLAND_MUSIC_THEMES[activeIslandId];
 
   const handleOpenPartnerManager = () => {
     setOpen(false);
@@ -135,36 +150,150 @@ export function SettingsModal() {
             )}
           </div>
 
-          {/* Cozy Chime Sound Toggle */}
-          <div className="flex items-center justify-between rounded-2xl border border-[#F4E3EC] bg-white/85 px-3 py-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E8F6FF] text-[#5B9ED9]">
-                {soundEnabled ? (
-                  <Volume2 className="h-4 w-4" />
-                ) : (
-                  <VolumeX className="h-4 w-4" />
-                )}
-              </span>
-              <span className="font-display text-sm font-semibold text-[#4A3846]">
-                Cozy Chimes
-              </span>
+          {/* Cozy Audio & Soundscape Mixer */}
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-[#F4E3EC] bg-white/90 p-3">
+            {/* Chill Island Music */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FFEAF2] text-[#D65A8A]">
+                    <Music className="h-4 w-4" />
+                  </span>
+                  <div className="leading-tight">
+                    <div className="font-display text-sm font-semibold text-[#4A3846]">
+                      Chill Music
+                    </div>
+                    <div className="text-[10.5px] font-semibold text-[#8A7383]">
+                      {musicTheme.label}
+                      {sceneLocation === 'cottage' ? ' · Cottage Soft' : ''}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={musicEnabled}
+                  aria-label="Toggle Chill Music"
+                  onClick={() => {
+                    cozyAudioEngine.unlock();
+                    toggleMusic();
+                  }}
+                  className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                    musicEnabled ? 'bg-[#D65A8A]' : 'bg-[#E5D6DF]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                      musicEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              {musicEnabled && (
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={musicVolume}
+                  aria-label="Chill Music Volume"
+                  onChange={(e) => {
+                    cozyAudioEngine.unlock();
+                    setMusicVolume(parseFloat(e.target.value));
+                  }}
+                  className="h-1.5 w-full cursor-pointer accent-[#D65A8A]"
+                />
+              )}
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={soundEnabled}
-              aria-label="Toggle Cozy Chimes"
-              onClick={toggleSound}
-              className={`relative h-6 w-11 rounded-full transition ${
-                soundEnabled ? 'bg-[#8ED9B8]' : 'bg-[#E5D6DF]'
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
-                  soundEnabled ? 'translate-x-5' : 'translate-x-0'
+
+            {/* Island / Cottage Ambience */}
+            <div className="flex flex-col gap-1.5 border-t border-[#F4E6EE] pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E6F6FF] text-[#4C9AD6]">
+                    <Waves className="h-4 w-4" />
+                  </span>
+                  <div className="leading-tight">
+                    <div className="font-display text-sm font-semibold text-[#4A3846]">
+                      Island Ambience
+                    </div>
+                    <div className="text-[10.5px] font-semibold text-[#8A7383]">
+                      {sceneLocation === 'cottage'
+                        ? 'Cozy cottage warmth'
+                        : musicTheme.accent === 'chimes'
+                          ? 'Waves, breeze & starlight chimes'
+                          : 'Waves, breeze & distant birds'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={ambientEnabled}
+                  aria-label="Toggle Island Ambience"
+                  onClick={() => {
+                    cozyAudioEngine.unlock();
+                    toggleAmbient();
+                  }}
+                  className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                    ambientEnabled ? 'bg-[#7AC4F2]' : 'bg-[#E5D6DF]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                      ambientEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              {ambientEnabled && (
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={ambientVolume}
+                  aria-label="Island Ambience Volume"
+                  onChange={(e) => {
+                    cozyAudioEngine.unlock();
+                    setAmbientVolume(parseFloat(e.target.value));
+                  }}
+                  className="h-1.5 w-full cursor-pointer accent-[#63B5E8]"
+                />
+              )}
+            </div>
+
+            {/* Cozy Chime SFX Toggle */}
+            <div className="flex items-center justify-between border-t border-[#F4E6EE] pt-2.5">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E5F8EE] text-[#429A73]">
+                  {soundEnabled ? (
+                    <Volume2 className="h-4 w-4" />
+                  ) : (
+                    <VolumeX className="h-4 w-4" />
+                  )}
+                </span>
+                <span className="font-display text-sm font-semibold text-[#4A3846]">
+                  Cozy Chimes
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundEnabled}
+                aria-label="Toggle Cozy Chimes"
+                onClick={toggleSound}
+                className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                  soundEnabled ? 'bg-[#8ED9B8]' : 'bg-[#E5D6DF]'
                 }`}
-              />
-            </button>
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                    soundEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
           {/* SyncAdapter Status */}

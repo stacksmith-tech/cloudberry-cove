@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, Heart, Settings, Sparkles, Star, Users } from 'lucide-react';
+import { ChevronDown, Heart, Music, Settings, Sparkles, Star, Users, VolumeX } from 'lucide-react';
 import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
+import { cozyAudioEngine } from '../utils/ambientAudio';
 
 function formatLocalTime(date: Date): string {
   return date.toLocaleTimeString([], {
@@ -23,6 +24,11 @@ export function TopHud() {
   const setSettingsOpen = useGameStore((s) => s.setSettingsOpen);
   const selectIsland = useGameStore((s) => s.selectIsland);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
+  const musicEnabled = useGameStore((s) => s.musicEnabled);
+  const ambientEnabled = useGameStore((s) => s.ambientEnabled);
+  const toggleAudioQuick = useGameStore((s) => s.toggleAudioQuick);
+
+  const audioActive = musicEnabled || ambientEnabled;
 
   const [timeStr, setTimeStr] = useState(() => formatLocalTime(new Date()));
 
@@ -144,35 +150,62 @@ export function TopHud() {
         )}
       </div>
 
-      {/* Top-Right: Stars & Pearls Pill Counter + Settings Button */}
-      <div className="pointer-events-auto flex items-center gap-1.5">
-        <div
-          className="cozy-pill flex items-center gap-2.5 px-3 py-1.5"
-          aria-label={`${stars} stars and ${pearls} pearls`}
-        >
-          <div className="flex items-center gap-1">
-            <Star className="h-4 w-4 fill-[#FFD166] text-[#E6A732]" />
-            <span className="font-display text-[13px] font-bold text-[#4A3846]">{stars}</span>
+      {/* Top-Right: Stars & Pearls Pill Counter + Settings & Quick Audio Button */}
+      <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <div
+            className="cozy-pill flex items-center gap-2.5 px-3 py-1.5"
+            aria-label={`${stars} stars and ${pearls} pearls`}
+          >
+            <div className="flex items-center gap-1">
+              <Star className="h-4 w-4 fill-[#FFD166] text-[#E6A732]" />
+              <span className="font-display text-[13px] font-bold text-[#4A3846]">{stars}</span>
+            </div>
+            <span className="h-3.5 w-[1.5px] rounded-full bg-[#EFE0E8]" />
+            <div className="flex items-center gap-1">
+              <span
+                className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[#CBE7FA] bg-gradient-to-br from-white via-[#F5FBFF] to-[#D6EEFF] shadow-2xs"
+                aria-hidden="true"
+              >
+                <Sparkles className="h-2.5 w-2.5 text-[#7BBCEB]" />
+              </span>
+              <span className="font-display text-[13px] font-bold text-[#4A3846]">{pearls}</span>
+            </div>
           </div>
-          <span className="h-3.5 w-[1.5px] rounded-full bg-[#EFE0E8]" />
-          <div className="flex items-center gap-1">
-            <span
-              className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[#CBE7FA] bg-gradient-to-br from-white via-[#F5FBFF] to-[#D6EEFF] shadow-2xs"
-              aria-hidden="true"
-            >
-              <Sparkles className="h-2.5 w-2.5 text-[#7BBCEB]" />
-            </span>
-            <span className="font-display text-[13px] font-bold text-[#4A3846]">{pearls}</span>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Settings"
+            className="cozy-pill flex h-10 w-10 items-center justify-center text-[#6D5566] transition hover:text-[#D65A8A] active:scale-95"
+          >
+            <Settings className="h-4.5 w-4.5" />
+          </button>
         </div>
 
         <button
           type="button"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="Open Settings"
-          className="cozy-pill flex h-10 w-10 items-center justify-center text-[#6D5566] transition hover:text-[#D65A8A] active:scale-95"
+          onClick={() => {
+            cozyAudioEngine.unlock();
+            toggleAudioQuick();
+          }}
+          aria-label={audioActive ? 'Mute music and ambience' : 'Play chill music and ambience'}
+          aria-pressed={audioActive}
+          className={`cozy-pill flex h-8 items-center gap-1.5 px-2.5 text-[11px] font-bold transition active:scale-95 ${
+            audioActive ? 'text-[#B84573]' : 'text-[#9A8593]'
+          }`}
         >
-          <Settings className="h-4.5 w-4.5" />
+          {audioActive ? (
+            <>
+              <Music className="h-3.5 w-3.5 text-[#D65A8A]" />
+              <span className="font-display">Chill</span>
+            </>
+          ) : (
+            <>
+              <VolumeX className="h-3.5 w-3.5" />
+              <span className="font-display">Muted</span>
+            </>
+          )}
         </button>
       </div>
     </header>
