@@ -99,6 +99,93 @@ export type OutfitStyle =
 
 export type IslandId = 'cloudberry-cove' | 'starlight-lagoon' | 'matcha-meadow';
 
+export type SceneLocation = 'island' | 'cottage';
+
+export type CottageSlotId =
+  | 'rug'
+  | 'bed'
+  | 'table'
+  | 'shelf'
+  | 'lamp'
+  | 'plant-left'
+  | 'plant-right'
+  | 'plushie';
+
+export type FurnitureTheme = 'cloudberry' | 'starlight' | 'matcha';
+
+export type FurnitureStyle =
+  | 'berry-rug'
+  | 'star-rug'
+  | 'tatami-rug'
+  | 'cloudberry-bed'
+  | 'crescent-bed'
+  | 'matcha-futon'
+  | 'cream-table'
+  | 'star-desk'
+  | 'matcha-table'
+  | 'berry-shelf'
+  | 'star-shelf'
+  | 'tea-shelf'
+  | 'berry-lamp'
+  | 'moon-lamp'
+  | 'paper-lantern'
+  | 'potted-tulips'
+  | 'bonsai-tree'
+  | 'berry-bouquet'
+  | 'cloud-plushie'
+  | 'lucky-cat';
+
+export interface CottageSlotConfig {
+  id: CottageSlotId;
+  label: string;
+  accepts: CottageSlotId | 'plant';
+  position: [number, number, number];
+  radius: number;
+}
+
+export interface FurnitureItem {
+  id: string;
+  name: string;
+  slot: CottageSlotId | 'plant';
+  theme: FurnitureTheme;
+  emoji: string;
+  color: string;
+  accentColor: string;
+  costStars: number;
+  costPearls: number;
+  style: FurnitureStyle;
+  description: string;
+  partnerGiftable?: boolean;
+}
+
+export interface PlacedFurniture {
+  itemId: string;
+  rotation: 0 | 90 | 180 | 270;
+}
+
+export interface CottageState {
+  placed: Partial<Record<CottageSlotId, PlacedFurniture>>;
+  unlockedFurnitureIds: string[];
+  lampOn: boolean;
+}
+
+export interface MailboxMessage {
+  id: string;
+  fromName: string;
+  note: string;
+  pearlsGift: number;
+  furnitureGiftId?: string | null;
+  createdAt: number;
+  claimed: boolean;
+}
+
+export interface SendPartnerMailInput {
+  note: string;
+  pearlsGift: number;
+  furnitureGiftId?: string | null;
+  fromName?: string;
+}
+
 export interface Quest {
   id: string;
   title: string;
@@ -245,6 +332,8 @@ export interface PersistedGameState {
   unlockedOutfitIds: string[];
   equippedOutfit: EquippedOutfit;
   bagItems: BagItem[];
+  cottageState: CottageState;
+  mailboxMessages: MailboxMessage[];
   partnerMode: boolean;
   partnerName: string;
   soundEnabled: boolean;

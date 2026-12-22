@@ -7,6 +7,10 @@ import type {
   PersistedGameState,
   Quest,
 } from '../types/game';
+import {
+  createDefaultCottageState,
+  createDefaultMailboxMessages,
+} from './furnitureCatalog';
 
 export const ISLANDS: IslandConfig[] = [
   {
@@ -654,7 +658,7 @@ export const DEFAULT_QUESTS: Quest[] = [
 
 export function createInitialPersistedState(): PersistedGameState {
   return {
-    version: 2,
+    version: 3,
     stars: 95,
     pearls: 18,
     level: 1,
@@ -681,6 +685,8 @@ export function createInitialPersistedState(): PersistedGameState {
         count: 1,
       },
     ],
+    cottageState: createDefaultCottageState(),
+    mailboxMessages: createDefaultMailboxMessages(),
     partnerMode: false,
     partnerName: 'Mochi',
     soundEnabled: true,

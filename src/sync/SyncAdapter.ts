@@ -1,7 +1,9 @@
 import type {
   BagItem,
+  CottageState,
   EquippedOutfit,
   IslandId,
+  MailboxMessage,
   PersistedGameState,
   Quest,
   QuestUpdatePatch,
@@ -31,6 +33,8 @@ export interface PlayerStateSnapshot {
   unlockedOutfitIds: string[];
   equippedOutfit: EquippedOutfit;
   bagItems: BagItem[];
+  cottageState: CottageState;
+  mailboxMessages: MailboxMessage[];
   partnerMode: boolean;
   partnerName: string;
   updatedAt: number;

@@ -1,4 +1,4 @@
--- Cloudberry Cove — Phase 3 Supabase Schema, RLS, Realtime & Atomic RPC
+-- Cloudberry Cove — Phase 3 & 4 Supabase Schema, RLS, Realtime & Atomic RPC
 -- Run this in the Supabase SQL Editor for your project.
 
 create extension if not exists pgcrypto;
@@ -35,10 +35,19 @@ create table if not exists public.player_state (
   unlocked_items jsonb not null default '["cloud-post-hat","cloud-post-top"]'::jsonb,
   equipped jsonb not null default '{"hat":"cloud-post-hat","top":"cloud-post-top","bottom":null,"accessory":null}'::jsonb,
   bag_items jsonb not null default '[]'::jsonb,
+  cottage_state jsonb not null default '{"placed":{"rug":{"itemId":"rug-berry-patch","rotation":0},"bed":{"itemId":"bed-cloudberry","rotation":0},"table":{"itemId":"table-cream-tea","rotation":0},"lamp":{"itemId":"lamp-berry-glow","rotation":0}},"unlockedFurnitureIds":["rug-berry-patch","bed-cloudberry","table-cream-tea","lamp-berry-glow"],"lampOn":true}'::jsonb,
+  mailbox_notes jsonb not null default '[{"id":"mail-welcome-cottage","fromName":"Cloud Post","note":"Welcome to your cozy cottage! Tap the door to decorate inside and claim these starter pearls.","pearlsGift":5,"furnitureGiftId":"plushie-cloud","createdAt":1,"claimed":false}]'::jsonb,
   partner_mode boolean not null default true,
   partner_name text not null default 'Mochi',
   updated_at timestamptz not null default now()
 );
+
+-- Phase 4 idempotent migrations for existing databases
+alter table public.player_state
+  add column if not exists cottage_state jsonb not null default '{"placed":{"rug":{"itemId":"rug-berry-patch","rotation":0},"bed":{"itemId":"bed-cloudberry","rotation":0},"table":{"itemId":"table-cream-tea","rotation":0},"lamp":{"itemId":"lamp-berry-glow","rotation":0}},"unlockedFurnitureIds":["rug-berry-patch","bed-cloudberry","table-cream-tea","lamp-berry-glow"],"lampOn":true}'::jsonb;
+
+alter table public.player_state
+  add column if not exists mailbox_notes jsonb not null default '[{"id":"mail-welcome-cottage","fromName":"Cloud Post","note":"Welcome to your cozy cottage! Tap the door to decorate inside and claim these starter pearls.","pearlsGift":5,"furnitureGiftId":"plushie-cloud","createdAt":1,"claimed":false}]'::jsonb;
 
 -- 4. Quests (active & completed quests for a room)
 create table if not exists public.quests (

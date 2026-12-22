@@ -3,7 +3,9 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { ActiveQuestCard } from './components/ActiveQuestCard';
 import { BottomDock } from './components/BottomDock';
 import { ConfettiBurst } from './components/ConfettiBurst';
+import { CottageDecorSheet } from './components/CottageDecorSheet';
 import { LoginScreen } from './components/LoginScreen';
+import { MailboxModal } from './components/MailboxModal';
 import { PartnerModeView } from './components/PartnerModeView';
 import { RewardToastBanner } from './components/RewardToastBanner';
 import { SettingsModal } from './components/SettingsModal';
@@ -19,8 +21,16 @@ export function App() {
   const userRole = useGameStore((s) => s.userRole);
   const partnerMode = useGameStore((s) => s.partnerMode);
   const activeTab = useGameStore((s) => s.activeTab);
-  const walkMarker = useGameStore((s) => s.walkMarker);
+  const sceneLocation = useGameStore((s) => s.sceneLocation);
+  const cottageState = useGameStore((s) => s.cottageState);
+  const decorateMode = useGameStore((s) => s.decorateMode);
+  const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const setViewMode = useGameStore((s) => s.setViewMode);
+  const enterCottage = useGameStore((s) => s.enterCottage);
+  const exitCottage = useGameStore((s) => s.exitCottage);
+  const setDecorateMode = useGameStore((s) => s.setDecorateMode);
+  const toggleLamp = useGameStore((s) => s.toggleLamp);
+  const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
 
   const [visitedPartnerView, setVisitedPartnerView] = useState(
     () => getViewModeFromUrl() === 'partner'
@@ -94,9 +104,11 @@ export function App() {
     viewMode === 'island' &&
     (userRole === 'partner' || partnerMode || visitedPartnerView);
 
+  const unreadMailCount = mailboxMessages.filter((m) => !m.claimed).length;
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
-      {/* 3D Interactive Pastel Island World */}
+      {/* 3D Interactive Pastel Island World or Cottage Interior */}
       <IslandCanvas />
 
       {/* Top Floating HUD */}
@@ -105,7 +117,7 @@ export function App() {
       {/* Confetti & Sparkle Overlay */}
       <ConfettiBurst />
 
-      {/* Bottom Floating Stack (Toast, Return to Partner Pill, Active Quest or Tab Sheet, 6-Tab Dock) */}
+      {/* Bottom Floating Stack (Toast, Context Quick Pills, Active Quest / Tab / Cottage Decor, Bottom Dock) */}
       <div
         className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2 px-3"
         style={{
@@ -116,7 +128,7 @@ export function App() {
       >
         <RewardToastBanner />
 
-        {showReturnToPartner && (
+        {showReturnToPartner && sceneLocation === 'island' && (
           <button
             type="button"
             onClick={() => setViewMode('partner')}
@@ -126,19 +138,92 @@ export function App() {
           </button>
         )}
 
-        {activeTab === 'explore' && !walkMarker && !showReturnToPartner && (
-          <div className="pointer-events-none rounded-full bg-[#FFFDF9]/80 px-3 py-1 text-[11px] font-bold text-[#7A6474] shadow-xs backdrop-blur-xs">
-            Tap the grass to walk · Drag to look around
+        {/* Island Quick-Action Pill Row (Cottage + Mailbox) */}
+        {sceneLocation === 'island' && activeTab === 'explore' && (
+          <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={enterCottage}
+              className="cozy-pill font-display inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+            >
+              <span aria-hidden="true">🏠</span>
+              <span>Cottage</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMailboxOpen(true)}
+              className="cozy-pill font-display inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+            >
+              <span aria-hidden="true">💌</span>
+              <span>Mailbox</span>
+              {unreadMailCount > 0 && (
+                <span
+                  aria-label={`${unreadMailCount} unread`}
+                  className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[10px] leading-none font-extrabold text-white shadow-2xs"
+                >
+                  {unreadMailCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Cottage Action Row (Outside, Decorate Toggle, Lamp Toggle) */}
+        {sceneLocation === 'cottage' && (
+          <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={exitCottage}
+              className="cozy-pill font-display inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+            >
+              <span>← Outside</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDecorateMode(!decorateMode)}
+              aria-pressed={decorateMode}
+              className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-3.5 py-1.5 text-xs font-bold transition active:scale-95 ${
+                decorateMode
+                  ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
+                  : 'cozy-pill text-[#B84573] hover:bg-[#FFF5F8]'
+              }`}
+            >
+              <span aria-hidden="true">✨</span>
+              <span>Decorate</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLamp}
+              aria-pressed={cottageState.lampOn}
+              className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-3 py-1.5 text-xs font-bold transition active:scale-95 ${
+                cottageState.lampOn
+                  ? 'border-white/95 bg-[#FFF6DF]/95 text-[#9A6A1E] shadow-[0_6px_16px_rgba(196,154,68,0.18)]'
+                  : 'cozy-pill text-[#7E6978]'
+              }`}
+            >
+              <span aria-hidden="true">💡</span>
+              <span>Lamp</span>
+            </button>
           </div>
         )}
 
         <div className="pointer-events-auto flex w-full flex-col items-center gap-2">
-          {activeTab === 'explore' ? <ActiveQuestCard /> : <TabSheet />}
-          <BottomDock />
+          {sceneLocation === 'cottage' && decorateMode ? (
+            <CottageDecorSheet />
+          ) : (
+            <>
+              {activeTab === 'explore' ? <ActiveQuestCard /> : <TabSheet />}
+              <BottomDock />
+            </>
+          )}
         </div>
       </div>
 
-      {/* Settings & Partner Mode Modal */}
+      {/* Modals */}
+      <MailboxModal />
       <SettingsModal />
     </main>
   );

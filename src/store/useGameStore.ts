@@ -8,6 +8,15 @@ import {
   OUTFIT_SETS,
 } from '../data/catalog';
 import {
+  canPlaceInSlot,
+  COTTAGE_SLOTS,
+  createDefaultCottageState,
+  createDefaultMailboxMessages,
+  FURNITURE_CATALOG,
+  getFurnitureById,
+  STARTER_FURNITURE_IDS,
+} from '../data/furnitureCatalog';
+import {
   createSyncAdapter,
   defaultSyncAdapter,
   isCloudSyncAdapter,
@@ -20,19 +29,25 @@ import {
 } from '../sync';
 import type {
   AuthStatus,
+  CottageSlotId,
+  CottageState,
   EquippedOutfit,
   IslandId,
+  MailboxMessage,
   MysteryBoxResult,
   NewQuestInput,
   OutfitSetId,
   OutfitSlot,
   PartnerQuestInput,
   PersistedGameState,
+  PlacedFurniture,
   Quest,
   QuestCategory,
   QuestUpdatePatch,
   RewardToast,
   RoomRole,
+  SceneLocation,
+  SendPartnerMailInput,
   SyncMode,
   TabId,
   ViewMode,
@@ -54,6 +69,10 @@ export interface GameStore extends PersistedGameState {
   activeTab: TabId;
   settingsOpen: boolean;
   islandPickerOpen: boolean;
+  sceneLocation: SceneLocation;
+  decorateMode: boolean;
+  selectedCottageSlot: CottageSlotId | null;
+  mailboxOpen: boolean;
   avatarTarget: [number, number, number];
   walkMarker: { x: number; z: number; nonce: number } | null;
   celebrateNonce: number;
@@ -93,6 +112,21 @@ export interface GameStore extends PersistedGameState {
   toggleEquipOutfitPiece: (pieceId: string) => void;
   equipOutfitSet: (setId: OutfitSetId) => void;
   openMysteryBox: (boxId: string) => MysteryBoxResult;
+
+  // Phase 4 Cottage & Cloud Post Mailbox actions
+  enterCottage: () => void;
+  exitCottage: () => void;
+  setDecorateMode: (on: boolean) => void;
+  setSelectedCottageSlot: (slot: CottageSlotId | null) => void;
+  buyFurniture: (itemId: string) => boolean;
+  placeFurniture: (slot: CottageSlotId, itemId: string) => void;
+  rotateFurniture: (slot: CottageSlotId) => void;
+  removeFurniture: (slot: CottageSlotId) => void;
+  toggleLamp: () => void;
+  setMailboxOpen: (open: boolean) => void;
+  sendPartnerMail: (input: SendPartnerMailInput) => void;
+  claimMailboxMessage: (messageId: string) => void;
+
   dismissToast: () => void;
   resetAllProgress: () => Promise<void>;
 }
@@ -132,6 +166,90 @@ const LEGACY_OUTFIT_ID_MAP: Record<string, string> = {
 };
 
 const OUTFIT_SLOTS: OutfitSlot[] = ['hat', 'top', 'bottom', 'accessory'];
+const VALID_FURNITURE_MAP = new Map(FURNITURE_CATALOG.map((item) => [item.id, item]));
+const VALID_ROTATIONS = new Set<0 | 90 | 180 | 270>([0, 90, 180, 270]);
+
+function sanitizeCottageState(raw: unknown): CottageState {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultCottageState();
+  }
+  const src = raw as Record<string, unknown>;
+  const unlockedSet = new Set<string>(STARTER_FURNITURE_IDS);
+  if (Array.isArray(src.unlockedFurnitureIds)) {
+    for (const id of src.unlockedFurnitureIds) {
+      if (typeof id === 'string' && VALID_FURNITURE_MAP.has(id)) {
+        unlockedSet.add(id);
+      }
+    }
+  }
+
+  const placed: Partial<Record<CottageSlotId, PlacedFurniture>> = {};
+  const rawPlaced =
+    src.placed && typeof src.placed === 'object'
+      ? (src.placed as Record<string, unknown>)
+      : null;
+
+  if (rawPlaced) {
+    for (const slot of COTTAGE_SLOTS) {
+      const entry = rawPlaced[slot.id];
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const itemId = typeof obj.itemId === 'string' ? obj.itemId : null;
+      if (!itemId) continue;
+      const item = VALID_FURNITURE_MAP.get(itemId);
+      if (!item || !unlockedSet.has(itemId) || !canPlaceInSlot(item, slot.id)) continue;
+      const rawRot = obj.rotation;
+      const rotation: 0 | 90 | 180 | 270 =
+        typeof rawRot === 'number' && VALID_ROTATIONS.has(rawRot as 0 | 90 | 180 | 270)
+          ? (rawRot as 0 | 90 | 180 | 270)
+          : 0;
+      placed[slot.id] = { itemId, rotation };
+    }
+  }
+
+  return {
+    placed,
+    unlockedFurnitureIds: Array.from(unlockedSet),
+    lampOn: typeof src.lampOn === 'boolean' ? src.lampOn : true,
+  };
+}
+
+function sanitizeMailboxMessages(raw: unknown): MailboxMessage[] {
+  if (!Array.isArray(raw)) {
+    return createDefaultMailboxMessages();
+  }
+  const clean: MailboxMessage[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const m = entry as Record<string, unknown>;
+    if (typeof m.id !== 'string' || !m.id.trim()) continue;
+    const note = typeof m.note === 'string' ? m.note.trim().slice(0, 200) : '';
+    const fromName =
+      typeof m.fromName === 'string' && m.fromName.trim()
+        ? m.fromName.trim().slice(0, 24)
+        : 'Cloud Post';
+    const pearlsGift =
+      typeof m.pearlsGift === 'number' && Number.isFinite(m.pearlsGift) && m.pearlsGift >= 0
+        ? Math.round(m.pearlsGift)
+        : 0;
+    const furnitureGiftId =
+      typeof m.furnitureGiftId === 'string' && VALID_FURNITURE_MAP.has(m.furnitureGiftId)
+        ? m.furnitureGiftId
+        : null;
+    const createdAt =
+      typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? m.createdAt : Date.now();
+    clean.push({
+      id: m.id,
+      fromName,
+      note,
+      pearlsGift,
+      furnitureGiftId,
+      createdAt,
+      claimed: Boolean(m.claimed),
+    });
+  }
+  return clean;
+}
 
 function createQuestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -253,6 +371,8 @@ function sanitizePlayerStateFields(src: Record<string, unknown>) {
     bagItems: Array.isArray(src.bagItems)
       ? (src.bagItems as PersistedGameState['bagItems'])
       : defaults.bagItems,
+    cottageState: sanitizeCottageState(src.cottageState),
+    mailboxMessages: sanitizeMailboxMessages(src.mailboxMessages),
     partnerMode: typeof src.partnerMode === 'boolean' ? src.partnerMode : defaults.partnerMode,
     partnerName:
       typeof src.partnerName === 'string' && src.partnerName.trim()
@@ -270,7 +390,7 @@ function migratePersistedState(raw: unknown): PersistedGameState {
   const fields = sanitizePlayerStateFields(src);
 
   return {
-    version: 2,
+    version: 3,
     ...fields,
     quests:
       Array.isArray(src.quests) && src.quests.length > 0
@@ -283,7 +403,7 @@ function migratePersistedState(raw: unknown): PersistedGameState {
 
 function extractPersisted(state: GameStore): PersistedGameState {
   return {
-    version: 2,
+    version: 3,
     stars: state.stars,
     pearls: state.pearls,
     level: state.level,
@@ -296,6 +416,8 @@ function extractPersisted(state: GameStore): PersistedGameState {
     unlockedOutfitIds: state.unlockedOutfitIds,
     equippedOutfit: state.equippedOutfit,
     bagItems: state.bagItems,
+    cottageState: state.cottageState,
+    mailboxMessages: state.mailboxMessages,
     partnerMode: state.partnerMode,
     partnerName: state.partnerName,
     soundEnabled: state.soundEnabled,
@@ -508,6 +630,10 @@ export const useGameStore = create<GameStore>((set, get) => {
     activeTab: 'explore',
     settingsOpen: false,
     islandPickerOpen: false,
+    sceneLocation: 'island',
+    decorateMode: false,
+    selectedCottageSlot: null,
+    mailboxOpen: false,
     avatarTarget: [0, 0, 1.35],
     walkMarker: null,
     celebrateNonce: 0,
@@ -616,7 +742,7 @@ export const useGameStore = create<GameStore>((set, get) => {
           ...migrated,
           hydrated: true,
         }));
-        if (loaded.version !== 2) {
+        if (loaded.version !== 3) {
           persistLocal(get());
         }
       } else {
@@ -693,6 +819,9 @@ export const useGameStore = create<GameStore>((set, get) => {
           realtimeConnected: false,
           settingsOpen: false,
           islandPickerOpen: false,
+          mailboxOpen: false,
+          decorateMode: false,
+          selectedCottageSlot: null,
           toast: pushToast('Signed out cleanly.'),
         });
         return;
@@ -710,6 +839,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         viewMode: mode,
         settingsOpen: false,
         islandPickerOpen: false,
+        mailboxOpen: false,
       });
     },
 
@@ -718,18 +848,21 @@ export const useGameStore = create<GameStore>((set, get) => {
         activeTab: tab,
         islandPickerOpen: false,
         settingsOpen: false,
+        mailboxOpen: false,
       }),
 
     setSettingsOpen: (open) =>
       set({
         settingsOpen: open,
         islandPickerOpen: false,
+        mailboxOpen: false,
       }),
 
     setIslandPickerOpen: (open) =>
       set({
         islandPickerOpen: open,
         settingsOpen: false,
+        mailboxOpen: false,
       }),
 
     setAvatarTarget: (target) =>
@@ -1525,6 +1658,382 @@ export const useGameStore = create<GameStore>((set, get) => {
       };
     },
 
+    enterCottage: () =>
+      set({
+        sceneLocation: 'cottage',
+        activeTab: 'explore',
+        avatarTarget: [0, 0, 1.35],
+        walkMarker: null,
+        settingsOpen: false,
+        islandPickerOpen: false,
+        mailboxOpen: false,
+      }),
+
+    exitCottage: () =>
+      set({
+        sceneLocation: 'island',
+        decorateMode: false,
+        selectedCottageSlot: null,
+        avatarTarget: [-0.9, 0, -0.35],
+        walkMarker: null,
+      }),
+
+    setDecorateMode: (on) =>
+      set((prev) => ({
+        decorateMode: on,
+        selectedCottageSlot: on ? (prev.selectedCottageSlot ?? 'rug') : prev.selectedCottageSlot,
+        ...(on
+          ? {
+              activeTab: 'explore' as TabId,
+              settingsOpen: false,
+              islandPickerOpen: false,
+              mailboxOpen: false,
+            }
+          : {}),
+      })),
+
+    setSelectedCottageSlot: (slot) =>
+      set({
+        selectedCottageSlot: slot,
+      }),
+
+    buyFurniture: (itemId) => {
+      const state = get();
+      const item = getFurnitureById(itemId);
+      if (!item) return false;
+
+      if (state.cottageState.unlockedFurnitureIds.includes(itemId)) {
+        if (state.selectedCottageSlot && canPlaceInSlot(item, state.selectedCottageSlot)) {
+          get().placeFurniture(state.selectedCottageSlot, itemId);
+        }
+        return true;
+      }
+
+      if (state.stars < item.costStars || state.pearls < item.costPearls) {
+        const parts: string[] = [];
+        if (item.costStars > 0) parts.push(`${item.costStars} Stars`);
+        if (item.costPearls > 0) parts.push(`${item.costPearls} Pearls`);
+        set({
+          toast: pushToast(`Need ${parts.join(' & ')} to unlock ${item.name}!`),
+        });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        cottageState: state.cottageState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - item.costStars;
+      const nextPearls = state.pearls - item.costPearls;
+      const nextUnlocked = [...state.cottageState.unlockedFurnitureIds, itemId];
+      const nextPlaced: Partial<Record<CottageSlotId, PlacedFurniture>> = {
+        ...state.cottageState.placed,
+      };
+
+      let autoPlaced = false;
+      if (state.selectedCottageSlot && canPlaceInSlot(item, state.selectedCottageSlot)) {
+        nextPlaced[state.selectedCottageSlot] = { itemId, rotation: 0 };
+        autoPlaced = true;
+      }
+
+      const nextCottageState: CottageState = {
+        ...state.cottageState,
+        unlockedFurnitureIds: nextUnlocked,
+        placed: nextPlaced,
+      };
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        cottageState: nextCottageState,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(
+          autoPlaced ? `Bought & placed ${item.name}!` : `Unlocked ${item.name}!`
+        ),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          cottageState: nextCottageState,
+        },
+        rollback,
+        `Could not buy ${item.name} — currency restored.`
+      );
+      return true;
+    },
+
+    placeFurniture: (slot, itemId) => {
+      const state = get();
+      const item = getFurnitureById(itemId);
+      if (!item) return;
+      if (!state.cottageState.unlockedFurnitureIds.includes(itemId)) return;
+      if (!canPlaceInSlot(item, slot)) return;
+
+      const rollback = {
+        cottageState: state.cottageState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextCottageState: CottageState = {
+        ...state.cottageState,
+        placed: {
+          ...state.cottageState.placed,
+          [slot]: { itemId, rotation: 0 },
+        },
+      };
+
+      set({
+        cottageState: nextCottageState,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Placed ${item.name}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        { cottageState: nextCottageState },
+        rollback,
+        `Could not place ${item.name} — restored cottage layout.`
+      );
+    },
+
+    rotateFurniture: (slot) => {
+      const state = get();
+      const current = state.cottageState.placed[slot];
+      if (!current) return;
+
+      const rollback = {
+        cottageState: state.cottageState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextRotation = ((current.rotation + 90) % 360) as 0 | 90 | 180 | 270;
+      const nextCottageState: CottageState = {
+        ...state.cottageState,
+        placed: {
+          ...state.cottageState.placed,
+          [slot]: { ...current, rotation: nextRotation },
+        },
+      };
+
+      set({
+        cottageState: nextCottageState,
+        updatedAt: Date.now(),
+      });
+
+      syncPlayerPatchWithRollback(
+        { cottageState: nextCottageState },
+        rollback,
+        'Could not rotate furniture — restored previous angle.'
+      );
+    },
+
+    removeFurniture: (slot) => {
+      const state = get();
+      const current = state.cottageState.placed[slot];
+      if (!current) return;
+
+      const rollback = {
+        cottageState: state.cottageState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextPlaced: Partial<Record<CottageSlotId, PlacedFurniture>> = {
+        ...state.cottageState.placed,
+      };
+      delete nextPlaced[slot];
+
+      const nextCottageState: CottageState = {
+        ...state.cottageState,
+        placed: nextPlaced,
+      };
+
+      const item = getFurnitureById(current.itemId);
+      set({
+        cottageState: nextCottageState,
+        updatedAt: Date.now(),
+        toast: pushToast(item ? `Stored ${item.name} away.` : 'Stored furniture away.'),
+      });
+
+      syncPlayerPatchWithRollback(
+        { cottageState: nextCottageState },
+        rollback,
+        'Could not remove furniture — restored cottage layout.'
+      );
+    },
+
+    toggleLamp: () => {
+      const state = get();
+      const rollback = {
+        cottageState: state.cottageState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextCottageState: CottageState = {
+        ...state.cottageState,
+        lampOn: !state.cottageState.lampOn,
+      };
+
+      set({
+        cottageState: nextCottageState,
+        updatedAt: Date.now(),
+      });
+
+      syncPlayerPatchWithRollback(
+        { cottageState: nextCottageState },
+        rollback,
+        'Could not toggle cottage lamp — restored previous state.'
+      );
+    },
+
+    setMailboxOpen: (open) =>
+      set({
+        mailboxOpen: open,
+        ...(open
+          ? {
+              settingsOpen: false,
+              islandPickerOpen: false,
+            }
+          : {}),
+      }),
+
+    sendPartnerMail: (input) => {
+      const state = get();
+      const pearlsGift = clampReward(input.pearlsGift, 500);
+      const validGift =
+        input.furnitureGiftId && VALID_FURNITURE_MAP.has(input.furnitureGiftId)
+          ? input.furnitureGiftId
+          : null;
+      const trimmedNote = input.note.trim().slice(0, 140);
+      if (pearlsGift <= 0 && !validGift && !trimmedNote) return;
+
+      const fromName =
+        (input.fromName ?? state.partnerName).trim().slice(0, 24) || 'Mochi';
+      const note =
+        trimmedNote ||
+        (validGift
+          ? 'A surprise cottage gift & cozy love note for you!'
+          : 'A little pearl surprise for your cozy day!');
+
+      const now = Date.now();
+      const newMessage: MailboxMessage = {
+        id: createQuestId(),
+        fromName,
+        note,
+        pearlsGift,
+        furnitureGiftId: validGift,
+        createdAt: now,
+        claimed: false,
+      };
+
+      const rollback = {
+        mailboxMessages: state.mailboxMessages,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextMessages = [newMessage, ...state.mailboxMessages].slice(0, 50);
+
+      set({
+        mailboxMessages: nextMessages,
+        updatedAt: now,
+        toast: pushToast('Postcard sent to Cloud Post Mailbox!'),
+      });
+
+      syncPlayerPatchWithRollback(
+        { mailboxMessages: nextMessages },
+        rollback,
+        'Could not send Cloud Post postcard — please try again.'
+      );
+    },
+
+    claimMailboxMessage: (messageId) => {
+      const state = get();
+      const target = state.mailboxMessages.find((m) => m.id === messageId);
+      if (!target || target.claimed) return;
+
+      const rollback = {
+        pearls: state.pearls,
+        cottageState: state.cottageState,
+        mailboxMessages: state.mailboxMessages,
+        updatedAt: state.updatedAt,
+      };
+
+      const pearlsEarned = Math.max(0, target.pearlsGift);
+      const nextPearls = state.pearls + pearlsEarned;
+      const nextMessages = state.mailboxMessages.map((m) =>
+        m.id === messageId ? { ...m, claimed: true } : m
+      );
+
+      let nextCottageState = state.cottageState;
+      let cottageChanged = false;
+      let giftItemName: string | null = null;
+
+      if (target.furnitureGiftId) {
+        const giftItem = getFurnitureById(target.furnitureGiftId);
+        if (giftItem) {
+          giftItemName = giftItem.name;
+          const alreadyUnlocked = state.cottageState.unlockedFurnitureIds.includes(giftItem.id);
+          const nextUnlocked = alreadyUnlocked
+            ? state.cottageState.unlockedFurnitureIds
+            : [...state.cottageState.unlockedFurnitureIds, giftItem.id];
+          const nextPlaced: Partial<Record<CottageSlotId, PlacedFurniture>> = {
+            ...state.cottageState.placed,
+          };
+
+          const emptySlot = COTTAGE_SLOTS.find(
+            (slot) => canPlaceInSlot(giftItem, slot.id) && !nextPlaced[slot.id]
+          );
+          if (emptySlot) {
+            nextPlaced[emptySlot.id] = { itemId: giftItem.id, rotation: 0 };
+            cottageChanged = true;
+          }
+
+          if (!alreadyUnlocked || cottageChanged) {
+            cottageChanged = true;
+            nextCottageState = {
+              ...state.cottageState,
+              unlockedFurnitureIds: nextUnlocked,
+              placed: nextPlaced,
+            };
+          }
+        }
+      }
+
+      const toastMsg = giftItemName
+        ? `Claimed postcard & unlocked ${giftItemName}!`
+        : pearlsEarned > 0
+          ? `Claimed +${pearlsEarned} Pearls from ${target.fromName}!`
+          : `Opened postcard from ${target.fromName}!`;
+
+      set({
+        pearls: nextPearls,
+        cottageState: nextCottageState,
+        mailboxMessages: nextMessages,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(toastMsg, undefined, pearlsEarned > 0 ? pearlsEarned : undefined),
+      });
+
+      const patch: PlayerStatePatch = {
+        pearls: nextPearls,
+        mailboxMessages: nextMessages,
+        ...(cottageChanged ? { cottageState: nextCottageState } : {}),
+      };
+
+      syncPlayerPatchWithRollback(
+        patch,
+        rollback,
+        'Could not claim postcard — please try again.'
+      );
+    },
+
     dismissToast: () => set({ toast: null }),
 
     resetAllProgress: async () => {
@@ -1543,6 +2052,10 @@ export const useGameStore = create<GameStore>((set, get) => {
         ...fresh,
         settingsOpen: false,
         islandPickerOpen: false,
+        mailboxOpen: false,
+        sceneLocation: 'island',
+        decorateMode: false,
+        selectedCottageSlot: null,
         activeTab: 'explore',
         avatarTarget: [0, 0, 1.35],
         toast: pushToast('Island refreshed for a brand-new cozy day!'),

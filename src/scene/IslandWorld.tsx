@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
 import type { IslandPalette } from '../types/game';
+import { playCozyChime } from '../utils/sound';
 
 interface TreePlacement {
   pos: [number, number, number];
@@ -67,6 +68,15 @@ export function IslandWorld() {
   const activeIslandId = useGameStore((s) => s.activeIslandId);
   const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
   const walkMarker = useGameStore((s) => s.walkMarker);
+  const mailboxMessages = useGameStore((s) => s.mailboxMessages);
+  const enterCottage = useGameStore((s) => s.enterCottage);
+  const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
+  const soundEnabled = useGameStore((s) => s.soundEnabled);
+
+  const hasUnreadMail = useMemo(
+    () => mailboxMessages.some((m) => !m.claimed),
+    [mailboxMessages]
+  );
 
   const island = useMemo(
     () => ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0],
@@ -106,15 +116,32 @@ export function IslandWorld() {
     pointerDownPos.current = { x: e.clientX, y: e.clientY };
   };
 
+  const isDragGesture = (e: ThreeEvent<MouseEvent>): boolean => {
+    if (!pointerDownPos.current) return false;
+    const moved = Math.hypot(
+      e.clientX - pointerDownPos.current.x,
+      e.clientY - pointerDownPos.current.y
+    );
+    return moved > 10; // Was an orbit/pan gesture, not a tap
+  };
+
+  const handleEnterCottageTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (isDragGesture(e)) return;
+    playCozyChime(soundEnabled);
+    enterCottage();
+  };
+
+  const handleMailboxTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (isDragGesture(e)) return;
+    playCozyChime(soundEnabled);
+    setMailboxOpen(true);
+  };
+
   const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
-    if (pointerDownPos.current) {
-      const moved = Math.hypot(
-        e.clientX - pointerDownPos.current.x,
-        e.clientY - pointerDownPos.current.y
-      );
-      if (moved > 10) return; // Was an orbit/pan gesture, not a tap
-    }
+    if (isDragGesture(e)) return;
 
     let x = e.point.x;
     let z = e.point.z;
@@ -203,7 +230,19 @@ export function IslandWorld() {
       ))}
 
       {/* Cozy Cottage */}
-      <CozyCottage palette={palette} smokeGroupRef={smokeGroupRef} />
+      <CozyCottage
+        palette={palette}
+        smokeGroupRef={smokeGroupRef}
+        onPointerDown={handlePointerDown}
+        onEnterCottage={handleEnterCottageTap}
+      />
+
+      {/* Cloud Post Mailbox beside the Cottage Stoop */}
+      <CloudPostMailbox
+        hasUnreadMail={hasUnreadMail}
+        onPointerDown={handlePointerDown}
+        onOpenMailbox={handleMailboxTap}
+      />
 
       {/* Puffy Pastel Trees */}
       {TREE_PLACEMENTS.map((tree, idx) => (
@@ -419,9 +458,13 @@ function MatchaMeadowAccents() {
 function CozyCottage({
   palette,
   smokeGroupRef,
+  onPointerDown,
+  onEnterCottage,
 }: {
   palette: IslandPalette;
   smokeGroupRef: React.RefObject<THREE.Group | null>;
+  onPointerDown: (e: ThreeEvent<PointerEvent>) => void;
+  onEnterCottage: (e: ThreeEvent<MouseEvent>) => void;
 }) {
   return (
     <group position={[-1.55, 0.02, -2.0]} rotation={[0, 0.34, 0]}>
@@ -481,8 +524,12 @@ function CozyCottage({
         </group>
       </group>
 
-      {/* Arched pastel door */}
-      <group position={[0, 0.62, 1.17]}>
+      {/* Arched pastel door (tappable to enter cozy cottage!) */}
+      <group
+        position={[0, 0.62, 1.17]}
+        onPointerDown={onPointerDown}
+        onClick={onEnterCottage}
+      >
         <mesh>
           <boxGeometry args={[0.52, 0.72, 0.2]} />
           <meshStandardMaterial color={palette.door} roughness={0.3} />
@@ -500,6 +547,11 @@ function CozyCottage({
         <mesh position={[0, -0.44, 0.2]}>
           <boxGeometry args={[0.74, 0.14, 0.38]} />
           <meshStandardMaterial color={palette.cobble} roughness={0.42} />
+        </mesh>
+        {/* Slightly generous invisible mobile tap target over door & stoop */}
+        <mesh position={[0, 0.04, 0.16]}>
+          <boxGeometry args={[0.92, 1.18, 0.62]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
         </mesh>
       </group>
 
@@ -521,6 +573,141 @@ function CozyCottage({
           </mesh>
         </group>
       ))}
+    </group>
+  );
+}
+
+function CloudPostMailbox({
+  hasUnreadMail,
+  onPointerDown,
+  onOpenMailbox,
+}: {
+  hasUnreadMail: boolean;
+  onPointerDown: (e: ThreeEvent<PointerEvent>) => void;
+  onOpenMailbox: (e: ThreeEvent<MouseEvent>) => void;
+}) {
+  const boxHeadRef = useRef<THREE.Group>(null);
+  const flagRef = useRef<THREE.Group>(null);
+  const sparkleRef = useRef<THREE.Mesh>(null);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (boxHeadRef.current) {
+      boxHeadRef.current.position.y = hasUnreadMail ? 0.56 + Math.sin(t * 4.2) * 0.028 : 0.56;
+      boxHeadRef.current.rotation.z = hasUnreadMail ? Math.sin(t * 3.4) * 0.045 : 0;
+    }
+    if (flagRef.current) {
+      // Flag stands upright with joyful wiggle when unread mail is waiting, rests tilted back otherwise
+      flagRef.current.rotation.x = hasUnreadMail
+        ? Math.sin(t * 5.2) * 0.14
+        : -Math.PI * 0.45;
+    }
+    if (sparkleRef.current) {
+      sparkleRef.current.visible = hasUnreadMail;
+      if (hasUnreadMail) {
+        sparkleRef.current.position.y = 1.04 + Math.sin(t * 3.8) * 0.065;
+        sparkleRef.current.rotation.y = t * 2.2;
+        const s = 0.85 + Math.sin(t * 5) * 0.18;
+        sparkleRef.current.scale.setScalar(s);
+      }
+    }
+  });
+
+  return (
+    <group
+      position={[-0.28, 0.02, -0.92]}
+      rotation={[0, 0.25, 0]}
+      onPointerDown={onPointerDown}
+      onClick={onOpenMailbox}
+    >
+      {/* Soft blob shadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]}>
+        <circleGeometry args={[0.28, 16]} />
+        <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
+      </mesh>
+
+      {/* Rounded cream wooden mailbox post */}
+      <mesh position={[0, 0.28, 0]}>
+        <cylinderGeometry args={[0.052, 0.062, 0.56, 10]} />
+        <meshStandardMaterial color="#FFF4E6" roughness={0.36} />
+      </mesh>
+      {/* Cute wooden base collar */}
+      <mesh position={[0, 0.04, 0]}>
+        <cylinderGeometry args={[0.09, 0.11, 0.08, 10]} />
+        <meshStandardMaterial color="#DFBA98" roughness={0.42} />
+      </mesh>
+
+      {/* Curved pastel sky-blue & cream mailbox top */}
+      <group ref={boxHeadRef} position={[0, 0.56, 0]}>
+        {/* Support bracket */}
+        <mesh position={[0, -0.02, 0]}>
+          <boxGeometry args={[0.24, 0.045, 0.34]} />
+          <meshStandardMaterial color="#DFBA98" roughness={0.4} />
+        </mesh>
+        {/* Lower rectangular body */}
+        <mesh position={[0, 0.075, 0]}>
+          <boxGeometry args={[0.27, 0.15, 0.4]} />
+          <meshStandardMaterial color="#9FD8FF" roughness={0.3} />
+        </mesh>
+        {/* Curved arched roof */}
+        <mesh position={[0, 0.15, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.135, 0.135, 0.4, 16, 1, false, Math.PI / 2, Math.PI]} />
+          <meshStandardMaterial color="#9FD8FF" roughness={0.3} />
+        </mesh>
+        {/* Front cream flap door + little brass pull */}
+        <mesh position={[0, 0.08, 0.205]}>
+          <boxGeometry args={[0.22, 0.14, 0.024]} />
+          <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+        </mesh>
+        <mesh position={[0, 0.15, 0.205]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.11, 0.11, 0.024, 14, 1, false, Math.PI / 2, Math.PI]} />
+          <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+        </mesh>
+        <mesh position={[0, 0.15, 0.23]}>
+          <sphereGeometry args={[0.025, 8, 8]} />
+          <meshStandardMaterial color="#FFD166" roughness={0.25} />
+        </mesh>
+
+        {/* Cute Berry-Pink Heart Flag on Right Side */}
+        <group ref={flagRef} position={[0.155, 0.12, 0.04]}>
+          <mesh position={[0, 0.1, 0]}>
+            <cylinderGeometry args={[0.012, 0.012, 0.2, 6]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+          </mesh>
+          {/* Low-poly berry-pink heart emblem */}
+          <group position={[0.01, 0.22, 0]}>
+            <mesh position={[0, 0.015, -0.024]}>
+              <sphereGeometry args={[0.032, 8, 8]} />
+              <meshStandardMaterial color="#E25B8E" roughness={0.28} />
+            </mesh>
+            <mesh position={[0, 0.015, 0.024]}>
+              <sphereGeometry args={[0.032, 8, 8]} />
+              <meshStandardMaterial color="#E25B8E" roughness={0.28} />
+            </mesh>
+            <mesh position={[0, -0.022, 0]} rotation={[Math.PI, 0, 0]}>
+              <coneGeometry args={[0.045, 0.068, 6]} />
+              <meshStandardMaterial color="#E25B8E" roughness={0.28} />
+            </mesh>
+          </group>
+        </group>
+      </group>
+
+      {/* Floating Pastel Sparkle when Unread Mail is Waiting */}
+      <mesh ref={sparkleRef} position={[0, 1.04, 0]} visible={hasUnreadMail}>
+        <octahedronGeometry args={[0.075, 0]} />
+        <meshStandardMaterial
+          color="#FFE484"
+          emissive="#FFCF5C"
+          emissiveIntensity={0.75}
+          roughness={0.2}
+        />
+      </mesh>
+
+      {/* Generous invisible mobile tap target */}
+      <mesh position={[0, 0.52, 0]}>
+        <boxGeometry args={[0.62, 1.08, 0.68]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+      </mesh>
     </group>
   );
 }

@@ -6,6 +6,7 @@ import {
   Gift,
   Heart,
   LogOut,
+  Mail,
   Pencil,
   Send,
   Sparkles,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ISLANDS } from '../data/catalog';
+import { FURNITURE_CATALOG } from '../data/furnitureCatalog';
 import { useGameStore } from '../store/useGameStore';
 import {
   BOUNTY_PRESETS,
@@ -100,6 +102,8 @@ export function PartnerModeView() {
   const level = useGameStore((s) => s.level);
   const hearts = useGameStore((s) => s.hearts);
   const activeIslandId = useGameStore((s) => s.activeIslandId);
+  const partnerName = useGameStore((s) => s.partnerName);
+  const cottageState = useGameStore((s) => s.cottageState);
   const syncMode = useGameStore((s) => s.syncMode);
   const realtimeConnected = useGameStore((s) => s.realtimeConnected);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
@@ -108,8 +112,12 @@ export function PartnerModeView() {
   const addPartnerQuest = useGameStore((s) => s.addPartnerQuest);
   const editQuest = useGameStore((s) => s.editQuest);
   const deleteQuest = useGameStore((s) => s.deleteQuest);
-  const sendBonusPearls = useGameStore((s) => s.sendBonusPearls);
+  const sendPartnerMail = useGameStore((s) => s.sendPartnerMail);
   const signOut = useGameStore((s) => s.signOut);
+
+  // Cloud Post Gift & Note state
+  const [mailNote, setMailNote] = useState('');
+  const [selectedFurnitureGiftId, setSelectedFurnitureGiftId] = useState<string>('');
 
   // Quick-add form state
   const [title, setTitle] = useState('');
@@ -138,6 +146,16 @@ export function PartnerModeView() {
     [quests]
   );
 
+  const giftableFurniture = useMemo(
+    () => FURNITURE_CATALOG.filter((f) => f.partnerGiftable),
+    []
+  );
+
+  const unlockedFurnitureSet = useMemo(
+    () => new Set(cottageState.unlockedFurnitureIds),
+    [cottageState.unlockedFurnitureIds]
+  );
+
   const starReward = clampBounty(starInput, 0);
   const pearlReward = clampBounty(pearlInput, 0);
 
@@ -146,9 +164,16 @@ export function PartnerModeView() {
     setPearlInput(String(preset.pearlReward));
   };
 
-  const handleSendPearls = (amount: number) => {
+  const handleSendMailGift = (amount: number) => {
     playCozyChime(soundEnabled);
-    void sendBonusPearls(amount);
+    void sendPartnerMail({
+      note: mailNote.trim() || 'A little pearl surprise for your cozy day!',
+      pearlsGift: amount,
+      furnitureGiftId: selectedFurnitureGiftId || null,
+      fromName: partnerName || 'Mochi',
+    });
+    setMailNote('');
+    setSelectedFurnitureGiftId('');
   };
 
   const handleCreateQuest = (e: React.FormEvent) => {
@@ -325,39 +350,127 @@ export function PartnerModeView() {
         }}
       >
         <div className="mx-auto flex w-full max-w-[440px] flex-col gap-3">
-          {/* One-Tap Bonus Pearl Gift Card */}
+          {/* Cloud Post Gift & Note Card */}
           <section
-            aria-label="Bonus Pearl Gift"
+            aria-label="Cloud Post Gift & Note"
             className="rounded-[24px] border-2 border-white/95 bg-gradient-to-r from-[#FFF6FA] via-[#FFFDF9] to-[#EEF8FF] p-3.5 shadow-[0_10px_26px_rgba(154,102,128,0.12)]"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E4F4FF] text-[#4C92C7]">
-                  <Gift className="h-4 w-4" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FFEAF2] text-[#D65A8A]">
+                  <Mail className="h-4 w-4" />
                 </span>
                 <div className="min-w-0">
                   <h2 className="font-display text-[14px] leading-tight font-bold text-[#4A3846]">
-                    Bonus Pearl Gift
+                    Cloud Post Gift &amp; Note
                   </h2>
                   <p className="truncate text-[11px] font-semibold text-[#7E6978]">
-                    Send an instant pearl surprise to her pouch
+                    Arrives in her mailbox with a bobbing heart flag
                   </p>
                 </div>
               </div>
               <Sparkles className="h-4 w-4 shrink-0 text-[#8ECBF8]" />
             </div>
 
+            {/* Optional Sweet Note Input */}
+            <div className="mt-2.5">
+              <input
+                type="text"
+                value={mailNote}
+                onChange={(e) => setMailNote(e.target.value)}
+                placeholder="Write a sweet note for her mailbox..."
+                aria-label="Sweet mailbox note"
+                maxLength={140}
+                className="w-full select-text rounded-2xl border border-[#F2DCE6] bg-white/90 px-3 py-2 text-[12.5px] font-semibold text-[#4A3846] placeholder-[#A890A0] outline-none transition focus:border-[#D65A8A] focus:bg-white focus:ring-2 focus:ring-[#D65A8A]/20"
+              />
+              {mailNote.length > 0 && (
+                <div className="mt-1 pr-1 text-right text-[10px] font-bold text-[#9A8493]">
+                  {mailNote.length}/140
+                </div>
+              )}
+            </div>
+
+            {/* Optional Surprise Cottage Furniture Gift */}
+            {giftableFurniture.length > 0 && (
+              <div className="mt-2.5">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="flex items-center gap-1 text-[10px] font-extrabold tracking-wide text-[#9A8493] uppercase">
+                    <Gift className="h-3 w-3 text-[#D65A8A]" />
+                    Surprise Cottage Gift (Optional)
+                  </span>
+                  {selectedFurnitureGiftId && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFurnitureGiftId('')}
+                      className="text-[10px] font-bold text-[#B84573] hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={selectedFurnitureGiftId === ''}
+                    onClick={() => setSelectedFurnitureGiftId('')}
+                    className={`rounded-full border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                      selectedFurnitureGiftId === ''
+                        ? 'border-[#D65A8A] bg-[#D65A8A] text-white shadow-2xs'
+                        : 'border-[#F1DFE8] bg-white/90 text-[#7A6474] hover:bg-[#FFF2F7]'
+                    }`}
+                  >
+                    Pearls Only
+                  </button>
+
+                  {giftableFurniture.map((item) => {
+                    const selected = selectedFurnitureGiftId === item.id;
+                    const owned = unlockedFurnitureSet.has(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setSelectedFurnitureGiftId(selected ? '' : item.id)
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                          selected
+                            ? 'border-[#D65A8A] bg-[#D65A8A] text-white shadow-2xs'
+                            : 'border-[#F1DFE8] bg-white/90 text-[#5D4958] hover:bg-[#FFF2F7]'
+                        }`}
+                      >
+                        <span aria-hidden="true">{item.emoji}</span>
+                        <span>{item.name}</span>
+                        {owned && (
+                          <span
+                            className={`rounded-full px-1 py-0 text-[9px] font-extrabold ${
+                              selected
+                                ? 'bg-white/25 text-white'
+                                : 'bg-[#E5F7EE] text-[#2F7A58]'
+                            }`}
+                          >
+                            Owned
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="mt-2.5 grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => handleSendPearls(5)}
+                onClick={() => handleSendMailGift(5)}
                 className="font-display flex items-center justify-center gap-1 rounded-2xl border border-[#CDE7FA] bg-[#EDF7FF] px-3 py-2 text-[12px] font-bold text-[#356F9C] shadow-2xs transition hover:bg-[#E1F2FF] active:scale-[0.97]"
               >
-                <span>+5 🦪 Gift</span>
+                <span>+5 🦪 Send</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleSendPearls(10)}
+                onClick={() => handleSendMailGift(10)}
                 className="font-display flex items-center justify-center gap-1 rounded-2xl border border-[#F6CFE0] bg-[#FFEAF2] px-3 py-2 text-[12px] font-bold text-[#B84371] shadow-2xs transition hover:bg-[#FFDFEC] active:scale-[0.97]"
               >
                 <span>+10 🦪 Big Gift</span>
