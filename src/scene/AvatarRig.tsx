@@ -1,9 +1,15 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OUTFIT_CATALOG } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
-import type { EquippedOutfit, OutfitPiece } from '../types/game';
+import type {
+  AvatarSpecies,
+  EquippedOutfit,
+  HangoutEmote,
+  OutfitPiece,
+  SpeechBubbleState,
+} from '../types/game';
 
 interface SparkleParticle {
   angle: number;
@@ -13,26 +19,66 @@ interface SparkleParticle {
   color: string;
 }
 
+interface HeartParticle {
+  angle: number;
+  radius: number;
+  yStart: number;
+  rise: number;
+  swaySpeed: number;
+  phase: number;
+  color: string;
+}
+
 const SPARKLE_COLORS = ['#FFD166', '#FF9BBF', '#9AD9FF', '#C7A9F5', '#95E3C2'];
+const HEART_COLORS = ['#FF7EA8', '#FFA3C5', '#FF6B9E', '#FFB8D0', '#FF93B8'];
 
 export interface AvatarRigProps {
-  /** Optional static buddy mode for Partner Mode companion */
+  /** Character species: signature Cloud-Pup or adorable chibi Boy Bear */
+  species?: AvatarSpecies;
+  /** Movement & interaction mode */
+  controlMode?: 'local' | 'remote' | 'static-buddy' | 'turntable';
+  /** Optional static buddy mode for Partner Mode companion (backwards-compatible) */
   isPartnerBuddy?: boolean;
   buddyPosition?: [number, number, number];
-  /** Centered wardrobe turntable preview mode (no tap-to-walk movement) */
+  /** Target world position when controlMode === 'remote' */
+  remoteTarget?: [number, number, number];
+  /** Centered wardrobe turntable preview mode (backwards-compatible) */
   turntableMode?: boolean;
-  /** Optional outfit override for live wardrobe preview */
+  /** Optional outfit override for live wardrobe preview or peer avatar */
   equippedOverride?: EquippedOutfit;
+  /** Live hangout emote */
+  emote?: HangoutEmote | null;
+  /** Incrementing nonce to trigger emote playback */
+  emoteNonce?: number;
+  /** Optional floating 3D speech bubble */
+  speechBubble?: SpeechBubbleState | null;
+  /** Subtle peer name tag shown when no speech bubble is active */
+  nameTag?: string | null;
+  /** Online indicator dot for peer name tag */
+  isOnline?: boolean;
+  /** Optional sibling DOM overlay element updated directly in useFrame for 3D-tracked bubbles/tags */
+  overlayRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function AvatarRig({
+  species = 'cloud-pup',
+  controlMode,
   isPartnerBuddy = false,
-  buddyPosition = [-0.25, 0, -0.7],
+  buddyPosition = [0.95, 0, -0.55],
+  remoteTarget,
   turntableMode = false,
   equippedOverride,
+  emote = null,
+  emoteNonce = 0,
+  overlayRef,
 }: AvatarRigProps) {
+  const effectiveMode: 'local' | 'remote' | 'static-buddy' | 'turntable' =
+    controlMode ?? (turntableMode ? 'turntable' : isPartnerBuddy ? 'static-buddy' : 'local');
+  const isBear = species === 'bear';
+
   const rootRef = useRef<THREE.Group>(null);
   const bodyBounceRef = useRef<THREE.Group>(null);
+  const headGroupRef = useRef<THREE.Group>(null);
   const leftEarRef = useRef<THREE.Group>(null);
   const rightEarRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Group>(null);
@@ -41,28 +87,67 @@ export function AvatarRig({
   const rightArmRef = useRef<THREE.Group>(null);
   const tailRef = useRef<THREE.Mesh>(null);
   const sparkleGroupRef = useRef<THREE.Group>(null);
+  const heartGroupRef = useRef<THREE.Group>(null);
+  const projVecRef = useRef(new THREE.Vector3());
 
   const avatarTarget = useGameStore((s) => s.avatarTarget);
   const celebrateNonce = useGameStore((s) => s.celebrateNonce);
   const storeEquippedOutfit = useGameStore((s) => s.equippedOutfit);
 
-  const currentPos = useRef(
-    new THREE.Vector3(
-      turntableMode ? 0 : isPartnerBuddy ? buddyPosition[0] : 0,
-      0,
-      turntableMode ? 0 : isPartnerBuddy ? buddyPosition[2] : 1.35
-    )
+  const avatarTargetRef = useRef<[number, number, number]>(avatarTarget);
+  avatarTargetRef.current = avatarTarget;
+
+  const remoteTargetRef = useRef<[number, number, number]>(remoteTarget ?? buddyPosition);
+  remoteTargetRef.current = remoteTarget ?? buddyPosition;
+
+  const buddyPositionRef = useRef<[number, number, number]>(buddyPosition);
+  buddyPositionRef.current = buddyPosition;
+
+  const initialPos = useMemo<[number, number, number]>(() => {
+    if (effectiveMode === 'turntable') return [0, 0, 0];
+    if (effectiveMode === 'remote') {
+      const target = remoteTarget ?? buddyPosition;
+      return [target[0], 0, target[2]];
+    }
+    if (effectiveMode === 'static-buddy') {
+      return [buddyPosition[0], 0, buddyPosition[2]];
+    }
+    return [avatarTarget[0], 0, avatarTarget[2]];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentPos = useRef(new THREE.Vector3(initialPos[0], 0, initialPos[2]));
+  const currentYaw = useRef(
+    effectiveMode === 'turntable' ? 0 : effectiveMode === 'static-buddy' ? -0.35 : 0
   );
-  const currentYaw = useRef(turntableMode ? 0 : isPartnerBuddy ? 0.35 : 0);
   const jumpTimer = useRef(0);
   const lastCelebrate = useRef(celebrateNonce);
 
+  const activeEmoteRef = useRef<HangoutEmote | null>(null);
+  const emoteTimerRef = useRef(0);
+  const emoteDurationRef = useRef(1.8);
+  const lastEmoteNonceRef = useRef(emoteNonce);
+
   useEffect(() => {
+    if (effectiveMode !== 'local' && effectiveMode !== 'turntable') {
+      lastCelebrate.current = celebrateNonce;
+      return;
+    }
     if (celebrateNonce !== lastCelebrate.current) {
       lastCelebrate.current = celebrateNonce;
       jumpTimer.current = 1.25;
     }
-  }, [celebrateNonce]);
+  }, [celebrateNonce, effectiveMode]);
+
+  useEffect(() => {
+    if (!emote || !emoteNonce || emoteNonce === lastEmoteNonceRef.current) return;
+    lastEmoteNonceRef.current = emoteNonce;
+    activeEmoteRef.current = emote;
+    const duration =
+      emote === 'wave' ? 1.8 : emote === 'heart' ? 2.0 : emote === 'jump' ? 1.5 : 2.8;
+    emoteDurationRef.current = duration;
+    emoteTimerRef.current = duration;
+  }, [emote, emoteNonce]);
 
   const activeEquipped = equippedOverride ?? storeEquippedOutfit;
 
@@ -70,7 +155,7 @@ export function AvatarRig({
     const resolve = (id: string | null | undefined): OutfitPiece | null =>
       id ? (OUTFIT_CATALOG.find((p) => p.id === id) ?? null) : null;
 
-    if (isPartnerBuddy && !equippedOverride) {
+    if (effectiveMode === 'static-buddy' && !equippedOverride) {
       return {
         hat: null,
         top: resolve('lullaby-top'),
@@ -85,7 +170,7 @@ export function AvatarRig({
       bottom: resolve(activeEquipped.bottom),
       accessory: resolve(activeEquipped.accessory),
     };
-  }, [activeEquipped, equippedOverride, isPartnerBuddy]);
+  }, [activeEquipped, effectiveMode, equippedOverride]);
 
   const sparkles = useMemo<SparkleParticle[]>(
     () =>
@@ -99,6 +184,20 @@ export function AvatarRig({
     []
   );
 
+  const heartParticles = useMemo<HeartParticle[]>(
+    () =>
+      Array.from({ length: 8 }, (_, idx) => ({
+        angle: (idx / 8) * Math.PI * 2 + 0.3,
+        radius: 0.22 + (idx % 3) * 0.14,
+        yStart: 0.62 + (idx % 3) * 0.18,
+        rise: 0.92 + (idx % 2) * 0.25,
+        swaySpeed: 2.2 + (idx % 3) * 0.6,
+        phase: idx * 0.85,
+        color: HEART_COLORS[idx % HEART_COLORS.length],
+      })),
+    []
+  );
+
   useFrame((state, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05);
     const t = state.clock.elapsedTime;
@@ -108,17 +207,21 @@ export function AvatarRig({
 
     let isWalking = false;
 
-    if (turntableMode) {
+    if (effectiveMode === 'turntable') {
       currentPos.current.set(0, 0, 0);
       currentYaw.current = 0;
-    } else if (!isPartnerBuddy) {
-      const targetX = avatarTarget[0];
-      const targetZ = avatarTarget[2];
+    } else if (effectiveMode === 'local' || effectiveMode === 'remote') {
+      const target = effectiveMode === 'local' ? avatarTargetRef.current : remoteTargetRef.current;
+      const targetX = target[0];
+      const targetZ = target[2];
       const dx = targetX - currentPos.current.x;
       const dz = targetZ - currentPos.current.z;
       const dist = Math.hypot(dx, dz);
 
-      if (dist > 0.06) {
+      if (effectiveMode === 'remote' && dist > 8.5) {
+        // Snap across large scene jumps
+        currentPos.current.set(targetX, 0, targetZ);
+      } else if (dist > 0.06) {
         isWalking = true;
         const speed = 2.65;
         const step = Math.min(dist, speed * delta);
@@ -132,10 +235,15 @@ export function AvatarRig({
         currentYaw.current += diff * Math.min(1, delta * 10);
       }
     } else {
-      // Gently sway face toward main cloud-pup
+      // Static buddy: settle gently on buddyPosition and face toward the local avatar
+      const bp = buddyPositionRef.current;
+      currentPos.current.x += (bp[0] - currentPos.current.x) * Math.min(1, delta * 6);
+      currentPos.current.z += (bp[2] - currentPos.current.z) * Math.min(1, delta * 6);
+
+      const localTarget = avatarTargetRef.current;
       const desiredYaw = Math.atan2(
-        avatarTarget[0] - currentPos.current.x,
-        avatarTarget[2] - currentPos.current.z
+        localTarget[0] - currentPos.current.x,
+        localTarget[2] - currentPos.current.z
       );
       let diff = desiredYaw - currentYaw.current;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -149,44 +257,116 @@ export function AvatarRig({
     // Happy jump celebration animation
     let jumpY = 0;
     let jumpSpin = 0;
-    let squashX = 1;
     let squashY = 1;
 
     if (jumpTimer.current > 0) {
       jumpTimer.current = Math.max(0, jumpTimer.current - delta);
       const progress = 1 - jumpTimer.current / 1.25; // 0..1
       const hopWave = Math.abs(Math.sin(progress * Math.PI * 2));
-      jumpY = hopWave * (turntableMode ? 0.42 : 0.72) * (1 - progress * 0.25);
-      // Full joyful spin in turntable mode, playful wiggle spin on island
-      jumpSpin = turntableMode
-        ? progress * Math.PI * 2
-        : Math.sin(progress * Math.PI * 2) * 0.35;
+      jumpY = hopWave * (effectiveMode === 'turntable' ? 0.42 : 0.72) * (1 - progress * 0.25);
+      jumpSpin =
+        effectiveMode === 'turntable'
+          ? progress * Math.PI * 2
+          : Math.sin(progress * Math.PI * 2) * 0.35;
       squashY = 1 + hopWave * 0.1 - (1 - hopWave) * 0.05;
-      squashX = 1 / Math.sqrt(squashY);
     }
 
-    const idleBob = Math.sin(t * 2.8 + (isPartnerBuddy ? 1.4 : 0)) * 0.035;
+    // Live hangout emotes
+    let emoteY = 0;
+    let emoteSpin = 0;
+    let emoteTilt = 0;
+    let emoteHeadTilt = 0;
+    let emoteSquashY = 1;
+    let emoteCheer = 0;
+    let isWaving = false;
+    let emoteSparkles = false;
+    let emoteSparkleProgress = 0;
+    let emoteHearts = false;
+    let emoteHeartProgress = 0;
+
+    if (emoteTimerRef.current > 0 && activeEmoteRef.current) {
+      emoteTimerRef.current = Math.max(0, emoteTimerRef.current - delta);
+      const progress = 1 - emoteTimerRef.current / emoteDurationRef.current;
+      const env =
+        Math.sin(Math.min(1, progress * 5) * (Math.PI / 2)) *
+        Math.sin(Math.min(1, (1 - progress) * 5) * (Math.PI / 2));
+
+      switch (activeEmoteRef.current) {
+        case 'wave':
+          isWaving = true;
+          emoteHeadTilt = -0.2 * env;
+          emoteTilt = 0.05 * env;
+          emoteY = Math.abs(Math.sin(progress * Math.PI * 3)) * 0.065 * env;
+          break;
+        case 'heart': {
+          const hopWave = Math.abs(Math.sin(progress * Math.PI * 2));
+          emoteY = hopWave * 0.44 * (1 - progress * 0.22);
+          emoteSquashY = 1 + hopWave * 0.09 - (1 - hopWave) * 0.04;
+          emoteCheer = -0.85 * env;
+          emoteHeadTilt = Math.sin(progress * Math.PI * 2) * 0.12;
+          emoteHearts = true;
+          emoteHeartProgress = progress;
+          break;
+        }
+        case 'jump': {
+          const hopWave = Math.abs(Math.sin(progress * Math.PI * 2));
+          emoteY = hopWave * (effectiveMode === 'turntable' ? 0.44 : 0.7) * (1 - progress * 0.18);
+          emoteSpin = progress * Math.PI * 2;
+          emoteSquashY = 1 + hopWave * 0.11 - (1 - hopWave) * 0.05;
+          emoteCheer = -1.1 * env;
+          emoteSparkles = true;
+          emoteSparkleProgress = progress;
+          break;
+        }
+        case 'chill': {
+          const sway = Math.sin(progress * Math.PI * 4);
+          emoteTilt = sway * 0.13 * env;
+          emoteHeadTilt = Math.sin(progress * Math.PI * 4 - 0.55) * 0.11 * env;
+          emoteY = Math.sin(progress * Math.PI * 8) * 0.025 * env;
+          break;
+        }
+      }
+    }
+
+    const totalJumpY = Math.max(jumpY, emoteY);
+    const totalSquashY = jumpTimer.current > 0 ? squashY : emoteSquashY;
+    const totalSquashX = 1 / Math.sqrt(totalSquashY);
+
+    const idlePhase = effectiveMode === 'static-buddy' || effectiveMode === 'remote' ? 1.4 : 0;
+    const idleBob = Math.sin(t * 2.8 + idlePhase) * 0.035;
     const walkBounce = isWalking ? Math.abs(Math.sin(t * 11)) * 0.095 : 0;
     const walkTilt = isWalking ? Math.sin(t * 11) * 0.09 : 0;
 
-    bounce.position.y = idleBob + walkBounce + jumpY;
-    bounce.rotation.z = walkTilt;
-    bounce.rotation.y = jumpSpin;
-    bounce.scale.set(squashX, squashY, squashX);
+    bounce.position.y = idleBob + walkBounce + totalJumpY;
+    bounce.rotation.z = walkTilt + emoteTilt;
+    bounce.rotation.y = jumpSpin + emoteSpin;
+    bounce.scale.set(totalSquashX, totalSquashY, totalSquashX);
 
-    // Floppy ears gently droop outward/downward and lift joyfully during hops
-    const earFlop =
-      -0.22 +
-      Math.sin(t * 2.8 + 0.6) * 0.05 +
-      (isWalking ? Math.sin(t * 11) * 0.14 : 0) +
-      (jumpY > 0.05 ? 0.55 * Math.min(1, jumpY * 1.5) : 0);
+    if (headGroupRef.current) {
+      headGroupRef.current.rotation.z = emoteHeadTilt;
+    }
 
-    if (leftEarRef.current) leftEarRef.current.rotation.z = -earFlop;
-    if (rightEarRef.current) rightEarRef.current.rotation.z = earFlop;
+    // Ears: round teddy ears perk gently; Cloud-Pup ears flop softly
+    if (isBear) {
+      const bearEarWiggle =
+        Math.sin(t * 2.8 + 0.6) * 0.025 +
+        (isWalking ? Math.sin(t * 11) * 0.055 : 0) +
+        (totalJumpY > 0.05 ? 0.12 * Math.min(1, totalJumpY * 1.4) : 0);
+      if (leftEarRef.current) leftEarRef.current.rotation.z = bearEarWiggle;
+      if (rightEarRef.current) rightEarRef.current.rotation.z = -bearEarWiggle;
+    } else {
+      const earFlop =
+        -0.22 +
+        Math.sin(t * 2.8 + 0.6) * 0.05 +
+        (isWalking ? Math.sin(t * 11) * 0.14 : 0) +
+        (totalJumpY > 0.05 ? 0.55 * Math.min(1, totalJumpY * 1.5) : 0);
+      if (leftEarRef.current) leftEarRef.current.rotation.z = -earFlop;
+      if (rightEarRef.current) rightEarRef.current.rotation.z = earFlop;
+    }
 
-    // Limbs swing while waddling
+    // Limbs swing while waddling, cheer on hops, and wave right arm during 'wave'
     const limbSwing = isWalking ? Math.sin(t * 11) * 0.55 : 0;
-    const cheerLift = jumpY > 0.04 ? -1.05 : 0;
+    const cheerLift = jumpY > 0.04 ? -1.05 : emoteCheer;
     if (leftLegRef.current) leftLegRef.current.rotation.x = limbSwing;
     if (rightLegRef.current) rightLegRef.current.rotation.x = -limbSwing;
     if (leftArmRef.current) {
@@ -194,20 +374,26 @@ export function AvatarRig({
       leftArmRef.current.rotation.z = 0.42 + cheerLift;
     }
     if (rightArmRef.current) {
-      rightArmRef.current.rotation.x = limbSwing * 0.7;
-      rightArmRef.current.rotation.z = -0.42 - cheerLift;
+      if (isWaving) {
+        rightArmRef.current.rotation.x = -0.35;
+        rightArmRef.current.rotation.z = -2.32 + Math.sin(t * 16) * 0.42;
+      } else {
+        rightArmRef.current.rotation.x = limbSwing * 0.7;
+        rightArmRef.current.rotation.z = -0.42 - cheerLift;
+      }
     }
 
     if (tailRef.current) {
-      tailRef.current.rotation.y = Math.sin(t * (isWalking ? 12 : 4.2)) * 0.25;
+      tailRef.current.rotation.y = Math.sin(t * (isWalking ? 12 : 4.2)) * (isBear ? 0.16 : 0.25);
     }
 
-    // 3D Sparkles burst during celebration
+    // 3D Sparkles burst during celebration or 'jump' emote
     if (sparkleGroupRef.current) {
-      const active = jumpTimer.current > 0;
+      const active = jumpTimer.current > 0 || emoteSparkles;
       sparkleGroupRef.current.visible = active;
       if (active) {
-        const progress = 1 - jumpTimer.current / 1.25;
+        const progress =
+          jumpTimer.current > 0 ? 1 - jumpTimer.current / 1.25 : emoteSparkleProgress;
         sparkleGroupRef.current.children.forEach((child, i) => {
           const sp = sparkles[i];
           if (!sp) return;
@@ -225,21 +411,62 @@ export function AvatarRig({
         });
       }
     }
+
+    // Rising pink pastel heart/octahedron burst during 'heart' emote
+    if (heartGroupRef.current) {
+      heartGroupRef.current.visible = emoteHearts;
+      if (emoteHearts) {
+        const p = emoteHeartProgress;
+        heartGroupRef.current.children.forEach((child, i) => {
+          const hp = heartParticles[i];
+          if (!hp) return;
+          const a = hp.angle + Math.sin(p * Math.PI * hp.swaySpeed + hp.phase) * 0.45;
+          const r = hp.radius * (0.65 + p * 0.8);
+          child.position.set(
+            Math.cos(a) * r,
+            hp.yStart + p * hp.rise,
+            Math.sin(a) * r
+          );
+          const scale = Math.sin(p * Math.PI) * 0.115;
+          child.scale.setScalar(Math.max(0.001, scale));
+          child.rotation.y = p * 3.2 + hp.phase;
+        });
+      }
+    }
+
+    // Project 3D head anchor onto sibling DOM overlay (zero React re-renders per frame)
+    const overlayEl = overlayRef?.current;
+    if (overlayEl && effectiveMode !== 'turntable') {
+      const v = projVecRef.current;
+      v.set(
+        currentPos.current.x,
+        1.85 + Math.max(0, bounce.position.y),
+        currentPos.current.z
+      );
+      v.project(state.camera);
+      const inFront = v.z >= -1 && v.z <= 1;
+      if (!inFront) {
+        overlayEl.style.opacity = '0';
+      } else {
+        const rawX = (v.x * 0.5 + 0.5) * state.size.width;
+        const rawY = (-v.y * 0.5 + 0.5) * state.size.height;
+        const margin = Math.min(72, state.size.width * 0.2);
+        const clampedX = Math.max(margin, Math.min(state.size.width - margin, rawX));
+        const clampedY = Math.max(58, Math.min(state.size.height - 20, rawY));
+        overlayEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) translate3d(-50%, -100%, 0)`;
+        overlayEl.style.opacity = '1';
+      }
+    }
   });
 
-  const furColor = isPartnerBuddy ? '#FFF6EC' : '#FFFFFF';
-  const earAccent = isPartnerBuddy ? '#FFC4D6' : '#AEE0FF';
-  const collarColor = isPartnerBuddy ? '#F7A8C4' : '#9FD8FF';
+  const furColor = isBear ? '#D8AF88' : '#FFFFFF';
+  const earAccent = isBear ? '#F7DFC4' : '#AEE0FF';
+  const collarColor = isBear ? '#7CC4A8' : '#9FD8FF';
+  const eyeColor = isBear ? '#3B2621' : '#3F2D3A';
+  const blushColor = isBear ? '#F6A58F' : '#FFA8C8';
 
   return (
-    <group
-      ref={rootRef}
-      position={[
-        turntableMode ? 0 : currentPos.current.x,
-        0,
-        turntableMode ? 0 : currentPos.current.z,
-      ]}
-    >
+    <group ref={rootRef} position={initialPos}>
       {/* Lightweight blob shadow on the ground */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
         <circleGeometry args={[0.42, 20]} />
@@ -250,20 +477,43 @@ export function AvatarRig({
         {/* Rounded plump chibi torso */}
         <mesh position={[0, 0.4, 0]} scale={[1.02, 1.05, 0.95]}>
           <sphereGeometry args={[0.32, 20, 18]} />
-          <meshStandardMaterial color={furColor} roughness={0.32} metalness={0.02} />
+          <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.32} metalness={0.02} />
         </mesh>
 
-        {/* Default pastel neck ribbon & bell (softly shown when no top covers neck) */}
+        {/* Soft cream tummy oval patch for Boy Bear (shown cleanly when no top covers torso) */}
+        {isBear && !equippedPieces.top && (
+          <mesh position={[0, 0.39, 0.255]} scale={[0.85, 0.96, 0.32]}>
+            <sphereGeometry args={[0.185, 14, 14]} />
+            <meshStandardMaterial color="#FFF2DF" roughness={0.36} />
+          </mesh>
+        )}
+
+        {/* Default pastel neck accessory when no top covers neck */}
         {!equippedPieces.top && (
           <>
             <mesh position={[0, 0.57, 0]} rotation={[Math.PI / 2, 0, 0]}>
               <torusGeometry args={[0.21, 0.045, 10, 22]} />
               <meshStandardMaterial color={collarColor} roughness={0.3} metalness={0.04} />
             </mesh>
-            <mesh position={[0, 0.53, 0.24]}>
-              <sphereGeometry args={[0.045, 12, 12]} />
-              <meshStandardMaterial color="#FFD166" roughness={0.25} metalness={0.15} />
-            </mesh>
+            {isBear ? (
+              <>
+                {/* Cozy sage-sky neckerchief front triangle */}
+                <mesh position={[0, 0.51, 0.245]} rotation={[0.18, 0, Math.PI / 4]}>
+                  <boxGeometry args={[0.1, 0.1, 0.045]} />
+                  <meshStandardMaterial color={collarColor} roughness={0.3} />
+                </mesh>
+                {/* Tiny gold charm */}
+                <mesh position={[0, 0.535, 0.275]}>
+                  <sphereGeometry args={[0.036, 10, 10]} />
+                  <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.18} />
+                </mesh>
+              </>
+            ) : (
+              <mesh position={[0, 0.53, 0.24]}>
+                <sphereGeometry args={[0.045, 12, 12]} />
+                <meshStandardMaterial color="#FFD166" roughness={0.25} metalness={0.15} />
+              </mesh>
+            )}
           </>
         )}
 
@@ -276,93 +526,231 @@ export function AvatarRig({
         {/* Equipped ACCESSORY piece */}
         {equippedPieces.accessory && <AccessoryPieceMesh piece={equippedPieces.accessory} />}
 
-        {/* Fluffy cloud-pup head */}
-        <group position={[0, 0.9, 0]}>
+        {/* Chibi Head */}
+        <group ref={headGroupRef} position={[0, 0.9, 0]}>
           <mesh scale={[1.08, 0.96, 1.0]}>
             <sphereGeometry args={[0.37, 22, 20]} />
-            <meshStandardMaterial color={furColor} roughness={0.3} metalness={0.02} />
+            <meshStandardMaterial
+              color={furColor}
+              roughness={isBear ? 0.36 : 0.3}
+              metalness={0.02}
+            />
           </mesh>
 
-          {/* Soft cloud curl tuft on forehead */}
-          <mesh position={[0, 0.34, 0.14]} scale={[1.1, 0.85, 0.9]}>
-            <sphereGeometry args={[0.095, 12, 12]} />
-            <meshStandardMaterial color={furColor} roughness={0.3} />
-          </mesh>
+          {isBear ? (
+            <>
+              {/* Tousled Boy-Bear Forehead Fur Tuft (3 overlapping off-center honey-oat tufts) */}
+              <mesh
+                position={[0.02, 0.305, 0.215]}
+                rotation={[0.32, 0.08, -0.28]}
+                scale={[0.85, 1.35, 0.72]}
+              >
+                <sphereGeometry args={[0.052, 10, 10]} />
+                <meshStandardMaterial color={furColor} roughness={0.36} />
+              </mesh>
+              <mesh
+                position={[-0.045, 0.295, 0.225]}
+                rotation={[0.38, -0.15, 0.32]}
+                scale={[0.78, 1.2, 0.68]}
+              >
+                <sphereGeometry args={[0.042, 10, 10]} />
+                <meshStandardMaterial color={furColor} roughness={0.36} />
+              </mesh>
+              <mesh
+                position={[0.075, 0.285, 0.22]}
+                rotation={[0.36, 0.18, -0.48]}
+                scale={[0.72, 1.15, 0.65]}
+              >
+                <sphereGeometry args={[0.038, 10, 10]} />
+                <meshStandardMaterial color={furColor} roughness={0.36} />
+              </mesh>
 
-          {/* Floppy Left Ear */}
-          <group ref={leftEarRef} position={[-0.33, 0.06, 0.02]}>
-            <mesh position={[-0.18, -0.15, 0]} rotation={[0, 0, -0.58]} scale={[0.68, 1.55, 0.52]}>
-              <sphereGeometry args={[0.19, 14, 14]} />
-              <meshStandardMaterial color={furColor} roughness={0.32} />
-            </mesh>
-            <mesh position={[-0.17, -0.16, 0.055]} rotation={[0, 0, -0.58]} scale={[0.42, 1.05, 0.28]}>
-              <sphereGeometry args={[0.16, 12, 12]} />
-              <meshStandardMaterial color={earAccent} roughness={0.35} />
-            </mesh>
-          </group>
+              {/* Round Teddy-Bear Left Ear */}
+              <group ref={leftEarRef} position={[-0.27, 0.27, 0.02]}>
+                <mesh
+                  position={[-0.042, 0.006, -0.01]}
+                  rotation={[0.06, 0.14, 0.32]}
+                  scale={[1.0, 0.96, 0.54]}
+                >
+                  <sphereGeometry args={[0.106, 14, 14]} />
+                  <meshStandardMaterial color={furColor} roughness={0.38} />
+                </mesh>
+                <mesh
+                  position={[-0.042, 0.006, 0.028]}
+                  rotation={[0.06, 0.14, 0.32]}
+                  scale={[0.92, 0.88, 0.32]}
+                >
+                  <sphereGeometry args={[0.068, 12, 12]} />
+                  <meshStandardMaterial color={earAccent} roughness={0.38} />
+                </mesh>
+              </group>
 
-          {/* Floppy Right Ear */}
-          <group ref={rightEarRef} position={[0.33, 0.06, 0.02]}>
-            <mesh position={[0.18, -0.15, 0]} rotation={[0, 0, 0.58]} scale={[0.68, 1.55, 0.52]}>
-              <sphereGeometry args={[0.19, 14, 14]} />
-              <meshStandardMaterial color={furColor} roughness={0.32} />
-            </mesh>
-            <mesh position={[0.17, -0.16, 0.055]} rotation={[0, 0, 0.58]} scale={[0.42, 1.05, 0.28]}>
-              <sphereGeometry args={[0.16, 12, 12]} />
-              <meshStandardMaterial color={earAccent} roughness={0.35} />
-            </mesh>
-          </group>
+              {/* Round Teddy-Bear Right Ear */}
+              <group ref={rightEarRef} position={[0.27, 0.27, 0.02]}>
+                <mesh
+                  position={[0.042, 0.006, -0.01]}
+                  rotation={[0.06, -0.14, -0.32]}
+                  scale={[1.0, 0.96, 0.54]}
+                >
+                  <sphereGeometry args={[0.106, 14, 14]} />
+                  <meshStandardMaterial color={furColor} roughness={0.38} />
+                </mesh>
+                <mesh
+                  position={[0.042, 0.006, 0.028]}
+                  rotation={[0.06, -0.14, -0.32]}
+                  scale={[0.92, 0.88, 0.32]}
+                >
+                  <sphereGeometry args={[0.068, 12, 12]} />
+                  <meshStandardMaterial color={earAccent} roughness={0.38} />
+                </mesh>
+              </group>
+
+              {/* Friendly Expressive Gentle Boy Eyebrows */}
+              <mesh
+                position={[-0.14, 0.128, 0.326]}
+                rotation={[0.08, -0.22, 0.12]}
+                scale={[1.45, 0.52, 0.5]}
+              >
+                <sphereGeometry args={[0.028, 10, 8]} />
+                <meshStandardMaterial color="#6E4E42" roughness={0.34} />
+              </mesh>
+              <mesh
+                position={[0.14, 0.128, 0.326]}
+                rotation={[0.08, 0.22, -0.12]}
+                scale={[1.45, 0.52, 0.5]}
+              >
+                <sphereGeometry args={[0.028, 10, 8]} />
+                <meshStandardMaterial color="#6E4E42" roughness={0.34} />
+              </mesh>
+
+              {/* Soft Cream Rounded Muzzle / Snout */}
+              <mesh position={[0, -0.055, 0.335]} scale={[1.24, 0.92, 0.72]}>
+                <sphereGeometry args={[0.105, 16, 14]} />
+                <meshStandardMaterial color="#FFF4E6" roughness={0.36} />
+              </mesh>
+
+              {/* Cute Dark Cocoa Oval Bear Nose */}
+              <mesh position={[0, -0.018, 0.412]} scale={[1.35, 0.92, 0.72]}>
+                <sphereGeometry args={[0.032, 12, 12]} />
+                <meshStandardMaterial color="#5C3F37" roughness={0.22} />
+              </mesh>
+
+              {/* Tiny Cozy Bear Smile Curve */}
+              <mesh position={[0, -0.05, 0.411]}>
+                <cylinderGeometry args={[0.0055, 0.0055, 0.034, 6]} />
+                <meshStandardMaterial color="#5C3F37" roughness={0.3} />
+              </mesh>
+              <mesh position={[-0.018, -0.06, 0.4085]} rotation={[0, 0, Math.PI * 1.1]}>
+                <torusGeometry args={[0.02, 0.0058, 6, 12, Math.PI * 0.78]} />
+                <meshStandardMaterial color="#5C3F37" roughness={0.3} />
+              </mesh>
+              <mesh position={[0.018, -0.06, 0.4085]} rotation={[0, 0, Math.PI * 1.12]}>
+                <torusGeometry args={[0.02, 0.0058, 6, 12, Math.PI * 0.78]} />
+                <meshStandardMaterial color="#5C3F37" roughness={0.3} />
+              </mesh>
+            </>
+          ) : (
+            <>
+              {/* Soft cloud curl tuft on forehead */}
+              <mesh position={[0, 0.34, 0.14]} scale={[1.1, 0.85, 0.9]}>
+                <sphereGeometry args={[0.095, 12, 12]} />
+                <meshStandardMaterial color={furColor} roughness={0.3} />
+              </mesh>
+
+              {/* Floppy Left Ear */}
+              <group ref={leftEarRef} position={[-0.33, 0.06, 0.02]}>
+                <mesh
+                  position={[-0.18, -0.15, 0]}
+                  rotation={[0, 0, -0.58]}
+                  scale={[0.68, 1.55, 0.52]}
+                >
+                  <sphereGeometry args={[0.19, 14, 14]} />
+                  <meshStandardMaterial color={furColor} roughness={0.32} />
+                </mesh>
+                <mesh
+                  position={[-0.17, -0.16, 0.055]}
+                  rotation={[0, 0, -0.58]}
+                  scale={[0.42, 1.05, 0.28]}
+                >
+                  <sphereGeometry args={[0.16, 12, 12]} />
+                  <meshStandardMaterial color={earAccent} roughness={0.35} />
+                </mesh>
+              </group>
+
+              {/* Floppy Right Ear */}
+              <group ref={rightEarRef} position={[0.33, 0.06, 0.02]}>
+                <mesh
+                  position={[0.18, -0.15, 0]}
+                  rotation={[0, 0, 0.58]}
+                  scale={[0.68, 1.55, 0.52]}
+                >
+                  <sphereGeometry args={[0.19, 14, 14]} />
+                  <meshStandardMaterial color={furColor} roughness={0.32} />
+                </mesh>
+                <mesh
+                  position={[0.17, -0.16, 0.055]}
+                  rotation={[0, 0, 0.58]}
+                  scale={[0.42, 1.05, 0.28]}
+                >
+                  <sphereGeometry args={[0.16, 12, 12]} />
+                  <meshStandardMaterial color={earAccent} roughness={0.35} />
+                </mesh>
+              </group>
+
+              {/* Tiny Cute Cloud-Pup Nose */}
+              <mesh position={[0, -0.025, 0.368]} scale={[1.15, 0.85, 0.7]}>
+                <sphereGeometry args={[0.026, 10, 10]} />
+                <meshStandardMaterial color="#7C566A" roughness={0.28} />
+              </mesh>
+            </>
+          )}
 
           {/* Chibi Eyes with Catchlights */}
-          <mesh position={[-0.135, 0.03, 0.33]}>
+          <mesh position={[-0.138, isBear ? 0.042 : 0.03, isBear ? 0.338 : 0.33]}>
             <sphereGeometry args={[0.044, 12, 12]} />
-            <meshStandardMaterial color="#3F2D3A" roughness={0.18} />
+            <meshStandardMaterial color={eyeColor} roughness={0.16} />
           </mesh>
-          <mesh position={[-0.148, 0.046, 0.368]}>
+          <mesh position={[-0.15, isBear ? 0.058 : 0.046, isBear ? 0.376 : 0.368]}>
             <sphereGeometry args={[0.015, 8, 8]} />
             <meshBasicMaterial color="#FFFFFF" />
           </mesh>
 
-          <mesh position={[0.135, 0.03, 0.33]}>
+          <mesh position={[0.138, isBear ? 0.042 : 0.03, isBear ? 0.338 : 0.33]}>
             <sphereGeometry args={[0.044, 12, 12]} />
-            <meshStandardMaterial color="#3F2D3A" roughness={0.18} />
+            <meshStandardMaterial color={eyeColor} roughness={0.16} />
           </mesh>
-          <mesh position={[0.122, 0.046, 0.368]}>
+          <mesh position={[0.126, isBear ? 0.058 : 0.046, isBear ? 0.376 : 0.368]}>
             <sphereGeometry args={[0.015, 8, 8]} />
             <meshBasicMaterial color="#FFFFFF" />
           </mesh>
 
-          {/* Rosy Blush Cheeks */}
-          <mesh position={[-0.22, -0.05, 0.3]} scale={[1.25, 0.72, 0.4]}>
+          {/* Blush Cheeks */}
+          <mesh position={[-0.222, isBear ? -0.036 : -0.05, 0.304]} scale={[1.25, 0.72, 0.4]}>
             <sphereGeometry args={[0.055, 10, 10]} />
-            <meshBasicMaterial color="#FFA8C8" transparent opacity={0.78} />
+            <meshBasicMaterial color={blushColor} transparent opacity={isBear ? 0.72 : 0.78} />
           </mesh>
-          <mesh position={[0.22, -0.05, 0.3]} scale={[1.25, 0.72, 0.4]}>
+          <mesh position={[0.222, isBear ? -0.036 : -0.05, 0.304]} scale={[1.25, 0.72, 0.4]}>
             <sphereGeometry args={[0.055, 10, 10]} />
-            <meshBasicMaterial color="#FFA8C8" transparent opacity={0.78} />
+            <meshBasicMaterial color={blushColor} transparent opacity={isBear ? 0.72 : 0.78} />
           </mesh>
 
-          {/* Tiny Cute Nose */}
-          <mesh position={[0, -0.025, 0.368]} scale={[1.15, 0.85, 0.7]}>
-            <sphereGeometry args={[0.026, 10, 10]} />
-            <meshStandardMaterial color="#7C566A" roughness={0.28} />
-          </mesh>
-
-          {/* Equipped HAT piece */}
-          {equippedPieces.hat && <HatPieceMesh piece={equippedPieces.hat} />}
+          {/* Equipped HAT piece (perched cleanly between bear ears when species === 'bear') */}
+          {equippedPieces.hat && (
+            <HatPieceMesh piece={equippedPieces.hat} isBear={isBear} />
+          )}
         </group>
 
         {/* Left & Right Arms */}
         <group ref={leftArmRef} position={[-0.28, 0.47, 0.04]} rotation={[0, 0, 0.42]}>
           <mesh position={[0, -0.09, 0]} scale={[0.75, 1.15, 0.75]}>
             <sphereGeometry args={[0.1, 12, 12]} />
-            <meshStandardMaterial color={furColor} roughness={0.32} />
+            <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.32} />
           </mesh>
         </group>
         <group ref={rightArmRef} position={[0.28, 0.47, 0.04]} rotation={[0, 0, -0.42]}>
           <mesh position={[0, -0.09, 0]} scale={[0.75, 1.15, 0.75]}>
             <sphereGeometry args={[0.1, 12, 12]} />
-            <meshStandardMaterial color={furColor} roughness={0.32} />
+            <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.32} />
           </mesh>
         </group>
 
@@ -370,24 +758,24 @@ export function AvatarRig({
         <group ref={leftLegRef} position={[-0.13, 0.15, 0.02]}>
           <mesh position={[0, -0.05, 0]} scale={[0.88, 1.0, 1.05]}>
             <sphereGeometry args={[0.092, 12, 12]} />
-            <meshStandardMaterial color={furColor} roughness={0.32} />
+            <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.32} />
           </mesh>
         </group>
         <group ref={rightLegRef} position={[0.13, 0.15, 0.02]}>
           <mesh position={[0, -0.05, 0]} scale={[0.88, 1.0, 1.05]}>
             <sphereGeometry args={[0.092, 12, 12]} />
-            <meshStandardMaterial color={furColor} roughness={0.32} />
+            <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.32} />
           </mesh>
         </group>
 
-        {/* Fluffy curled cloud tail */}
+        {/* Fluffy tail (round teddy tail for bear, cloud puff tail for pup) */}
         <mesh ref={tailRef} position={[0, 0.28, -0.32]} scale={[1, 0.95, 1]}>
-          <sphereGeometry args={[0.11, 12, 12]} />
-          <meshStandardMaterial color={furColor} roughness={0.3} />
+          <sphereGeometry args={[isBear ? 0.115 : 0.11, 12, 12]} />
+          <meshStandardMaterial color={furColor} roughness={isBear ? 0.38 : 0.3} />
         </mesh>
       </group>
 
-      {/* 3D Celebration Sparkles */}
+      {/* 3D Celebration / Jump Sparkles */}
       <group ref={sparkleGroupRef} visible={false}>
         {sparkles.map((sp, i) => (
           <mesh key={i}>
@@ -396,15 +784,48 @@ export function AvatarRig({
           </mesh>
         ))}
       </group>
+
+      {/* 3D Rising Pink Pastel Heart/Octahedron Burst for 'heart' emote */}
+      <group ref={heartGroupRef} visible={false}>
+        {heartParticles.map((hp, i) => (
+          <group key={i}>
+            {i % 2 === 0 ? (
+              <>
+                <mesh position={[-0.36, 0.25, 0]}>
+                  <sphereGeometry args={[0.45, 8, 8]} />
+                  <meshBasicMaterial color={hp.color} />
+                </mesh>
+                <mesh position={[0.36, 0.25, 0]}>
+                  <sphereGeometry args={[0.45, 8, 8]} />
+                  <meshBasicMaterial color={hp.color} />
+                </mesh>
+                <mesh position={[0, -0.25, 0]} rotation={[0, 0, Math.PI]}>
+                  <coneGeometry args={[0.68, 0.85, 8]} />
+                  <meshBasicMaterial color={hp.color} />
+                </mesh>
+              </>
+            ) : (
+              <mesh scale={[0.9, 1.15, 0.7]}>
+                <octahedronGeometry args={[0.8, 0]} />
+                <meshBasicMaterial color={hp.color} />
+              </mesh>
+            )}
+          </group>
+        ))}
+      </group>
     </group>
   );
 }
 
-function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
+function HatPieceMesh({ piece, isBear = false }: { piece: OutfitPiece; isBear?: boolean }) {
   switch (piece.style) {
     case 'mail-beret':
       return (
-        <group position={[0.04, 0.35, -0.01]} rotation={[0.08, 0, -0.18]}>
+        <group
+          position={isBear ? [0, 0.375, 0.01] : [0.04, 0.35, -0.01]}
+          rotation={isBear ? [0.06, 0, -0.08] : [0.08, 0, -0.18]}
+          scale={isBear ? [0.78, 0.86, 0.82] : [1, 1, 1]}
+        >
           {/* Plump berry beret */}
           <mesh scale={[1.18, 0.46, 1.18]}>
             <sphereGeometry args={[0.25, 16, 14]} />
@@ -430,7 +851,11 @@ function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
 
     case 'prince-crown':
       return (
-        <group position={[0, 0.36, 0.01]} rotation={[-0.06, 0, 0]}>
+        <group
+          position={isBear ? [0, 0.375, 0.01] : [0, 0.36, 0.01]}
+          rotation={isBear ? [-0.05, 0, 0] : [-0.06, 0, 0]}
+          scale={isBear ? [0.88, 0.92, 0.88] : [1, 1, 1]}
+        >
           {/* Golden crown band */}
           <mesh>
             <cylinderGeometry args={[0.21, 0.185, 0.12, 16]} />
@@ -469,7 +894,11 @@ function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
 
     case 'sailor-cap':
       return (
-        <group position={[0, 0.35, 0.01]} rotation={[-0.08, 0, 0]}>
+        <group
+          position={isBear ? [0, 0.375, 0.01] : [0, 0.35, 0.01]}
+          rotation={isBear ? [-0.06, 0, 0] : [-0.08, 0, 0]}
+          scale={isBear ? [0.8, 0.88, 0.82] : [1, 1, 1]}
+        >
           <mesh>
             <cylinderGeometry args={[0.26, 0.21, 0.13, 18]} />
             <meshStandardMaterial color="#FFFFFF" roughness={0.3} />
@@ -497,7 +926,11 @@ function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
 
     case 'nightcap':
       return (
-        <group position={[0, 0.34, -0.02]} rotation={[-0.1, 0, 0.16]}>
+        <group
+          position={isBear ? [0, 0.365, -0.01] : [0, 0.34, -0.02]}
+          rotation={isBear ? [-0.08, 0, 0.08] : [-0.1, 0, 0.16]}
+          scale={isBear ? [0.76, 0.86, 0.78] : [1, 1, 1]}
+        >
           {/* Cream plush brim cuff */}
           <mesh rotation={[Math.PI / 2, 0, 0]}>
             <torusGeometry args={[0.24, 0.048, 10, 20]} />
@@ -527,7 +960,10 @@ function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
 
     case 'winter-beanie':
       return (
-        <group position={[0, 0.32, 0]}>
+        <group
+          position={isBear ? [0, 0.355, 0.005] : [0, 0.32, 0]}
+          scale={isBear ? [0.76, 0.86, 0.78] : [1, 1, 1]}
+        >
           {/* Ribbed frost-blue knit dome */}
           <mesh position={[0, 0.06, 0]} scale={[1.05, 0.92, 1.05]}>
             <sphereGeometry args={[0.25, 16, 14]} />
@@ -558,7 +994,11 @@ function HatPieceMesh({ piece }: { piece: OutfitPiece }) {
     case 'rose-beret':
     default:
       return (
-        <group position={[-0.04, 0.35, 0]} rotation={[0.08, 0, 0.18]}>
+        <group
+          position={isBear ? [0, 0.375, 0.01] : [-0.04, 0.35, 0]}
+          rotation={isBear ? [0.06, 0, 0.08] : [0.08, 0, 0.18]}
+          scale={isBear ? [0.76, 0.86, 0.8] : [1, 1, 1]}
+        >
           {/* Blush rose painter beret */}
           <mesh scale={[1.2, 0.48, 1.18]}>
             <sphereGeometry args={[0.255, 16, 14]} />

@@ -6,9 +6,11 @@ import {
 } from '@supabase/supabase-js';
 import type {
   BagItem,
+  ChatMessage,
   CottageSlotId,
   CottageState,
   EquippedOutfit,
+  HangoutEmote,
   IslandId,
   MailboxMessage,
   PersistedGameState,
@@ -19,6 +21,7 @@ import type {
   QuestPriority,
   QuestUpdatePatch,
   RoomRole,
+  SceneLocation,
 } from '../types/game';
 import {
   canPlaceInSlot,
@@ -32,6 +35,8 @@ import type {
   AuthSessionInfo,
   CloudSyncAdapter,
   CompleteQuestResult,
+  HangoutBroadcastPayload,
+  HangoutPresencePayload,
   PlayerStatePatch,
   PlayerStateSnapshot,
   RealtimeChangeHandlers,
@@ -50,12 +55,23 @@ interface PlayerStateRow {
   unlocked_islands: unknown;
   unlocked_items: unknown;
   equipped: unknown;
+  partner_equipped?: unknown;
   bag_items: unknown;
   cottage_state?: unknown;
   mailbox_notes?: unknown;
   partner_mode?: boolean | null;
   partner_name: string | null;
   updated_at: string | null;
+}
+
+interface RoomMessageRow {
+  id: string;
+  room_id: string;
+  sender_role: string;
+  sender_name: string;
+  text: string;
+  emote: string | null;
+  created_at: string;
 }
 
 interface QuestRow {
@@ -104,26 +120,197 @@ const VALID_CATEGORIES = new Set<QuestCategory>([
 const VALID_PRIORITIES = new Set<QuestPriority>(['low', 'normal', 'high']);
 const VALID_PACES = new Set<QuestPace>(['gentle', 'today', 'anytime']);
 const VALID_ROLES = new Set<RoomRole>(['player', 'partner']);
+const VALID_EMOTES = new Set<HangoutEmote>(['wave', 'heart', 'jump', 'chill']);
+const VALID_SCENE_LOCATIONS = new Set<SceneLocation>(['island', 'cottage']);
+const VALID_ISLAND_IDS = new Set<IslandId>([
+  'cloudberry-cove',
+  'starlight-lagoon',
+  'matcha-meadow',
+]);
 const VALID_FURNITURE_MAP = new Map(FURNITURE_CATALOG.map((item) => [item.id, item]));
 const VALID_ROTATIONS = new Set<0 | 90 | 180 | 270>([0, 90, 180, 270]);
 
-const PLAYER_STATE_SELECT_V4 =
-  'room_id, stars, pearls, level, hearts, daily_cycle_progress, total_completed, active_island, unlocked_islands, unlocked_items, equipped, bag_items, cottage_state, mailbox_notes, partner_mode, partner_name, updated_at';
+const DEFAULT_PARTNER_OUTFIT: EquippedOutfit = {
+  hat: null,
+  top: 'cloud-post-top',
+  bottom: null,
+  accessory: null,
+};
 
-const PLAYER_STATE_SELECT_V3 =
-  'room_id, stars, pearls, level, hearts, daily_cycle_progress, total_completed, active_island, unlocked_islands, unlocked_items, equipped, bag_items, partner_mode, partner_name, updated_at';
+const PLAYER_STATE_BASE_COLS = [
+  'room_id',
+  'stars',
+  'pearls',
+  'level',
+  'hearts',
+  'daily_cycle_progress',
+  'total_completed',
+  'active_island',
+  'unlocked_islands',
+  'unlocked_items',
+  'equipped',
+  'bag_items',
+  'partner_mode',
+  'partner_name',
+  'updated_at',
+] as const;
 
-function isMissingPhase4ColumnError(
+function buildPlayerStateSelect(includePhase4: boolean, includePhase6: boolean): string {
+  const cols: string[] = [...PLAYER_STATE_BASE_COLS];
+  if (includePhase4) {
+    cols.push('cottage_state', 'mailbox_notes');
+  }
+  if (includePhase6) {
+    cols.push('partner_equipped');
+  }
+  return cols.join(', ');
+}
+
+function isMissingColumnError(
+  error: { code?: string; message?: string } | null | undefined,
+  columns: string[]
+): boolean {
+  if (!error) return false;
+  const msg = (error.message ?? '').toLowerCase();
+  const mentionsCol = columns.some((c) => msg.includes(c.toLowerCase()));
+  if (mentionsCol) {
+    return (
+      error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      msg.includes('column') ||
+      msg.includes('schema cache') ||
+      msg.includes('does not exist')
+    );
+  }
+  return error.code === '42703' || error.code === 'PGRST204';
+}
+
+function isMissingRoomMessagesTableError(
   error: { code?: string; message?: string } | null | undefined
 ): boolean {
   if (!error) return false;
-  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  if (error.code === '42P01' || error.code === 'PGRST205') return true;
   const msg = (error.message ?? '').toLowerCase();
-  const mentionsPhase4Col = msg.includes('cottage_state') || msg.includes('mailbox_notes');
   return (
-    mentionsPhase4Col &&
-    (msg.includes('column') || msg.includes('schema cache') || msg.includes('does not exist'))
+    msg.includes('room_messages') &&
+    (msg.includes('does not exist') ||
+      msg.includes('relation') ||
+      msg.includes('schema cache') ||
+      msg.includes('could not find'))
   );
+}
+
+function toEmote(raw: unknown): HangoutEmote | null {
+  if (typeof raw === 'string' && VALID_EMOTES.has(raw as HangoutEmote)) {
+    return raw as HangoutEmote;
+  }
+  return null;
+}
+
+function toSceneLocation(raw: unknown): SceneLocation {
+  if (typeof raw === 'string' && VALID_SCENE_LOCATIONS.has(raw as SceneLocation)) {
+    return raw as SceneLocation;
+  }
+  return 'island';
+}
+
+function toIslandId(raw: unknown): IslandId {
+  if (typeof raw === 'string' && VALID_ISLAND_IDS.has(raw as IslandId)) {
+    return raw as IslandId;
+  }
+  return 'cloudberry-cove';
+}
+
+function toPositionTuple(raw: unknown): [number, number, number] {
+  if (
+    Array.isArray(raw) &&
+    raw.length >= 3 &&
+    typeof raw[0] === 'number' &&
+    typeof raw[1] === 'number' &&
+    typeof raw[2] === 'number' &&
+    Number.isFinite(raw[0]) &&
+    Number.isFinite(raw[1]) &&
+    Number.isFinite(raw[2])
+  ) {
+    return [raw[0], raw[1], raw[2]];
+  }
+  return [0.95, 0, -0.55];
+}
+
+function parseHangoutPresencePayload(raw: unknown): HangoutPresencePayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.role !== 'string' || !VALID_ROLES.has(obj.role as RoomRole)) {
+    return null;
+  }
+  const role = obj.role as RoomRole;
+  const name =
+    typeof obj.name === 'string' && obj.name.trim()
+      ? obj.name.trim().slice(0, 24)
+      : role === 'partner'
+        ? 'Mochi'
+        : 'Cloud-Pup';
+  return {
+    role,
+    name,
+    sceneLocation: toSceneLocation(obj.sceneLocation),
+    islandId: toIslandId(obj.islandId),
+    position: toPositionTuple(obj.position),
+  };
+}
+
+function parseHangoutBroadcastPayload(raw: unknown): HangoutBroadcastPayload | null {
+  const base = parseHangoutPresencePayload(raw);
+  if (!base) return null;
+  const obj = raw as Record<string, unknown>;
+  return {
+    ...base,
+    emote: toEmote(obj.emote),
+    emoteNonce:
+      typeof obj.emoteNonce === 'number' && Number.isFinite(obj.emoteNonce)
+        ? obj.emoteNonce
+        : undefined,
+  };
+}
+
+function parseBroadcastChatMessage(raw: unknown): ChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 160) : '';
+  if (!text) return null;
+  const senderRole = toRole(obj.senderRole);
+  const senderName =
+    typeof obj.senderName === 'string' && obj.senderName.trim()
+      ? obj.senderName.trim().slice(0, 24)
+      : senderRole === 'partner'
+        ? 'Mochi'
+        : 'Cloud-Pup';
+  return {
+    id: obj.id,
+    senderRole,
+    senderName,
+    text,
+    emote: toEmote(obj.emote),
+    createdAt: toTimestamp(obj.createdAt as string | number | null | undefined, Date.now()),
+  };
+}
+
+export function mapRoomMessageRow(row: RoomMessageRow): ChatMessage {
+  const senderRole = toRole(row.sender_role);
+  return {
+    id: row.id,
+    senderRole,
+    senderName:
+      typeof row.sender_name === 'string' && row.sender_name.trim()
+        ? row.sender_name.trim().slice(0, 24)
+        : senderRole === 'partner'
+          ? 'Mochi'
+          : 'Cloud-Pup',
+    text: typeof row.text === 'string' ? row.text.trim().slice(0, 160) : '',
+    emote: toEmote(row.emote),
+    createdAt: toTimestamp(row.created_at, Date.now()),
+  };
 }
 
 function mapCottageState(raw: unknown): CottageState {
@@ -271,18 +458,24 @@ export function mapQuestRow(row: QuestRow): Quest {
   };
 }
 
-export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
-  const rawEquipped =
-    row.equipped && typeof row.equipped === 'object'
-      ? (row.equipped as Record<string, unknown>)
-      : {};
-
-  const equippedOutfit: EquippedOutfit = {
-    hat: typeof rawEquipped.hat === 'string' ? rawEquipped.hat : null,
-    top: typeof rawEquipped.top === 'string' ? rawEquipped.top : null,
-    bottom: typeof rawEquipped.bottom === 'string' ? rawEquipped.bottom : null,
-    accessory: typeof rawEquipped.accessory === 'string' ? rawEquipped.accessory : null,
+function mapEquippedOutfit(raw: unknown, fallback?: EquippedOutfit): EquippedOutfit {
+  if (!raw || typeof raw !== 'object') {
+    return fallback
+      ? { ...fallback }
+      : { hat: null, top: null, bottom: null, accessory: null };
+  }
+  const src = raw as Record<string, unknown>;
+  return {
+    hat: typeof src.hat === 'string' ? src.hat : null,
+    top: typeof src.top === 'string' ? src.top : null,
+    bottom: typeof src.bottom === 'string' ? src.bottom : null,
+    accessory: typeof src.accessory === 'string' ? src.accessory : null,
   };
+}
+
+export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
+  const equippedOutfit = mapEquippedOutfit(row.equipped);
+  const partnerEquippedOutfit = mapEquippedOutfit(row.partner_equipped, DEFAULT_PARTNER_OUTFIT);
 
   return {
     stars: typeof row.stars === 'number' ? row.stars : 0,
@@ -302,6 +495,7 @@ export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
       ? row.unlocked_items.filter((v): v is string => typeof v === 'string')
       : ['cloud-post-hat', 'cloud-post-top'],
     equippedOutfit,
+    partnerEquippedOutfit,
     bagItems: Array.isArray(row.bag_items) ? (row.bag_items as BagItem[]) : [],
     cottageState: mapCottageState(row.cottage_state),
     mailboxMessages: mapMailboxMessages(row.mailbox_notes),
@@ -316,7 +510,8 @@ export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
 
 function toPlayerStateDbPatch(
   patch: PlayerStatePatch,
-  includePhase4 = true
+  includePhase4 = true,
+  includePhase6 = true
 ): Record<string, unknown> {
   const dbPatch: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
@@ -334,6 +529,9 @@ function toPlayerStateDbPatch(
   if (patch.unlockedIslandIds !== undefined) dbPatch.unlocked_islands = patch.unlockedIslandIds;
   if (patch.unlockedOutfitIds !== undefined) dbPatch.unlocked_items = patch.unlockedOutfitIds;
   if (patch.equippedOutfit !== undefined) dbPatch.equipped = patch.equippedOutfit;
+  if (includePhase6 && patch.partnerEquippedOutfit !== undefined) {
+    dbPatch.partner_equipped = patch.partnerEquippedOutfit;
+  }
   if (patch.bagItems !== undefined) dbPatch.bag_items = patch.bagItems;
   if (includePhase4 && patch.cottageState !== undefined) {
     dbPatch.cottage_state = patch.cottageState;
@@ -360,7 +558,11 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   private subscribingRoomId: string | null = null;
   private removeChannelPromise: Promise<void> | null = null;
   private subscribeGeneration = 0;
+  private channelSubscribed = false;
+  private pendingPresence: HangoutPresencePayload | null = null;
   private supportsPhase4Columns = true;
+  private supportsPhase6PartnerOutfit = true;
+  private supportsRoomMessagesTable = true;
 
   constructor(url: string, anonKey: string) {
     this.client = createClient(url, anonKey, {
@@ -451,12 +653,23 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   async hydrateRoom(roomId: string): Promise<{
     playerState: PlayerStateSnapshot | null;
     quests: Quest[];
+    chatMessages: ChatMessage[];
   }> {
-    const selectCols = this.supportsPhase4Columns
-      ? PLAYER_STATE_SELECT_V4
-      : PLAYER_STATE_SELECT_V3;
+    const selectCols = buildPlayerStateSelect(
+      this.supportsPhase4Columns,
+      this.supportsPhase6PartnerOutfit
+    );
 
-    const [initialPlayerStateRes, questsRes] = await Promise.all([
+    const messagesPromise = this.supportsRoomMessagesTable
+      ? this.client
+          .from('room_messages')
+          .select('id, room_id, sender_role, sender_name, text, emote, created_at')
+          .eq('room_id', roomId)
+          .order('created_at', { ascending: false })
+          .limit(60)
+      : Promise.resolve({ data: [] as RoomMessageRow[], error: null });
+
+    const [initialPlayerStateRes, questsRes, messagesRes] = await Promise.all([
       this.client
         .from('player_state')
         .select(selectCols)
@@ -470,19 +683,34 @@ export class SupabaseAdapter implements CloudSyncAdapter {
         .eq('room_id', roomId)
         .order('created_at', { ascending: false })
         .limit(200),
+      messagesPromise,
     ]);
 
     let playerStateRes = initialPlayerStateRes;
     if (
       playerStateRes.error &&
+      this.supportsPhase6PartnerOutfit &&
+      isMissingColumnError(playerStateRes.error, ['partner_equipped'])
+    ) {
+      // Graceful fallback for Supabase databases that have not run Phase 6 ALTER TABLE yet
+      this.supportsPhase6PartnerOutfit = false;
+      playerStateRes = await this.client
+        .from('player_state')
+        .select(buildPlayerStateSelect(this.supportsPhase4Columns, false))
+        .eq('room_id', roomId)
+        .maybeSingle<PlayerStateRow>();
+    }
+
+    if (
+      playerStateRes.error &&
       this.supportsPhase4Columns &&
-      isMissingPhase4ColumnError(playerStateRes.error)
+      isMissingColumnError(playerStateRes.error, ['cottage_state', 'mailbox_notes'])
     ) {
       // Graceful fallback for Supabase databases that have not run Phase 4 ALTER TABLE yet
       this.supportsPhase4Columns = false;
       playerStateRes = await this.client
         .from('player_state')
-        .select(PLAYER_STATE_SELECT_V3)
+        .select(buildPlayerStateSelect(false, this.supportsPhase6PartnerOutfit))
         .eq('room_id', roomId)
         .maybeSingle<PlayerStateRow>();
     }
@@ -494,10 +722,23 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       throw new Error(questsRes.error.message);
     }
 
+    let chatMessages: ChatMessage[] = [];
+    if (messagesRes.error) {
+      if (isMissingRoomMessagesTableError(messagesRes.error)) {
+        this.supportsRoomMessagesTable = false;
+      }
+      chatMessages = [];
+    } else {
+      chatMessages = ((messagesRes.data ?? []) as RoomMessageRow[])
+        .map(mapRoomMessageRow)
+        .filter((m) => Boolean(m.text))
+        .reverse();
+    }
+
     const playerState = playerStateRes.data ? mapPlayerStateRow(playerStateRes.data) : null;
     const quests = ((questsRes.data ?? []) as QuestRow[]).map(mapQuestRow);
 
-    return { playerState, quests };
+    return { playerState, quests, chatMessages };
   }
 
   private async teardownActiveChannel(): Promise<void> {
@@ -508,6 +749,7 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     const existingChannel = this.channel;
     const existingHandlers = this.activeHandlers;
     this.channel = null;
+    this.channelSubscribed = false;
     this.activeRoomId = null;
     this.activeUnsubscribe = null;
     this.activeHandlers = null;
@@ -536,10 +778,11 @@ export class SupabaseAdapter implements CloudSyncAdapter {
 
   async unsubscribeFromRoom(): Promise<void> {
     this.subscribeGeneration += 1;
+    this.pendingPresence = null;
     await this.teardownActiveChannel();
   }
 
-  // Single Supabase Realtime channel for both quests and player_state
+  // Single Supabase Realtime channel for quests, player_state, room_messages, broadcast & presence
   async subscribeToRoom(
     roomId: string,
     handlers: RealtimeChangeHandlers
@@ -576,7 +819,11 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       this.activeHandlers = handlers;
       const channelName = `room-${roomId}-${++this.channelSeq}`;
       const channel = this.client
-        .channel(channelName)
+        .channel(channelName, {
+          config: {
+            broadcast: { self: false },
+          },
+        })
         .on(
           'postgres_changes',
           {
@@ -620,7 +867,52 @@ export class SupabaseAdapter implements CloudSyncAdapter {
               );
             }
           }
-        );
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'room_messages',
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (this.channel !== channel) return;
+            if (payload.new && typeof payload.new === 'object') {
+              const mapped = mapRoomMessageRow(payload.new as RoomMessageRow);
+              if (mapped.text) {
+                this.activeHandlers?.onChatMessage?.(mapped);
+              }
+            }
+          }
+        )
+        .on('broadcast', { event: 'hangout_state' }, (msg) => {
+          if (this.channel !== channel) return;
+          const parsed = parseHangoutBroadcastPayload(msg?.payload);
+          if (parsed) {
+            this.activeHandlers?.onPeerBroadcast?.(parsed);
+          }
+        })
+        .on('broadcast', { event: 'hangout_chat' }, (msg) => {
+          if (this.channel !== channel) return;
+          const parsed = parseBroadcastChatMessage(msg?.payload);
+          if (parsed) {
+            this.activeHandlers?.onChatMessage?.(parsed);
+          }
+        })
+        .on('presence', { event: 'sync' }, () => {
+          if (this.channel !== channel) return;
+          const rawState = channel.presenceState<Record<string, unknown>>();
+          const members: HangoutPresencePayload[] = [];
+          for (const entries of Object.values(rawState)) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+              const parsed = parseHangoutPresencePayload(entry);
+              if (parsed) members.push(parsed);
+            }
+          }
+          this.activeHandlers?.onPresenceSync?.(members);
+        });
 
       this.channel = channel;
       this.activeRoomId = roomId;
@@ -634,7 +926,12 @@ export class SupabaseAdapter implements CloudSyncAdapter {
 
       channel.subscribe((status) => {
         if (this.channel !== channel) return;
-        this.activeHandlers?.onConnectionChange?.(status === 'SUBSCRIBED');
+        const isSubscribed = status === 'SUBSCRIBED';
+        this.channelSubscribed = isSubscribed;
+        this.activeHandlers?.onConnectionChange?.(isSubscribed);
+        if (isSubscribed && this.pendingPresence) {
+          void channel.track(this.pendingPresence).catch(() => undefined);
+        }
       });
 
       return unsubscribe;
@@ -647,6 +944,74 @@ export class SupabaseAdapter implements CloudSyncAdapter {
 
     this.subscribePromise = runSubscribe;
     return runSubscribe;
+  }
+
+  async trackPresence(payload: HangoutPresencePayload): Promise<void> {
+    this.pendingPresence = payload;
+    if (!this.channel || !this.channelSubscribed) {
+      return;
+    }
+    try {
+      await this.channel.track(payload);
+    } catch {
+      // Non-fatal presence tracking error
+    }
+  }
+
+  async broadcastHangout(payload: HangoutBroadcastPayload): Promise<void> {
+    if (!this.channel || !this.channelSubscribed) {
+      return;
+    }
+    try {
+      await this.channel.send({
+        type: 'broadcast',
+        event: 'hangout_state',
+        payload,
+      });
+    } catch {
+      // Non-fatal broadcast error
+    }
+  }
+
+  async insertChatMessage(roomId: string, msg: ChatMessage): Promise<ChatMessage> {
+    // Instant live chat broadcast even before DB replication or if room_messages is not migrated yet
+    if (this.channel && this.channelSubscribed) {
+      void this.channel
+        .send({
+          type: 'broadcast',
+          event: 'hangout_chat',
+          payload: msg,
+        })
+        .catch(() => undefined);
+    }
+
+    if (!this.supportsRoomMessagesTable) {
+      return msg;
+    }
+
+    const { data, error } = await this.client
+      .from('room_messages')
+      .insert({
+        id: msg.id,
+        room_id: roomId,
+        sender_role: msg.senderRole,
+        sender_name: msg.senderName,
+        text: msg.text,
+        emote: msg.emote ?? null,
+        created_at: new Date(msg.createdAt).toISOString(),
+      })
+      .select('id, room_id, sender_role, sender_name, text, emote, created_at')
+      .single<RoomMessageRow>();
+
+    if (error) {
+      if (isMissingRoomMessagesTableError(error)) {
+        this.supportsRoomMessagesTable = false;
+      }
+      // Graceful fallback: live broadcast already delivered the message
+      return msg;
+    }
+
+    return mapRoomMessageRow(data);
   }
 
   // Atomic quest completion RPC (prevents double-claiming rewards)
@@ -786,30 +1151,39 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   }
 
   async updatePlayerState(roomId: string, patch: PlayerStatePatch): Promise<void> {
-    const dbPatch = toPlayerStateDbPatch(patch, this.supportsPhase4Columns);
-    if (!this.supportsPhase4Columns && Object.keys(dbPatch).length <= 1) {
-      return;
+    const attemptUpdate = async () => {
+      const dbPatch = toPlayerStateDbPatch(
+        patch,
+        this.supportsPhase4Columns,
+        this.supportsPhase6PartnerOutfit
+      );
+      if (Object.keys(dbPatch).length <= 1) {
+        return { error: null };
+      }
+      return this.client
+        .from('player_state')
+        .update(dbPatch)
+        .eq('room_id', roomId);
+    };
+
+    let { error } = await attemptUpdate();
+
+    if (
+      error &&
+      this.supportsPhase6PartnerOutfit &&
+      isMissingColumnError(error, ['partner_equipped'])
+    ) {
+      this.supportsPhase6PartnerOutfit = false;
+      ({ error } = await attemptUpdate());
     }
 
-    const { error } = await this.client
-      .from('player_state')
-      .update(dbPatch)
-      .eq('room_id', roomId);
-
-    if (error && this.supportsPhase4Columns && isMissingPhase4ColumnError(error)) {
+    if (
+      error &&
+      this.supportsPhase4Columns &&
+      isMissingColumnError(error, ['cottage_state', 'mailbox_notes'])
+    ) {
       this.supportsPhase4Columns = false;
-      const fallbackPatch = toPlayerStateDbPatch(patch, false);
-      if (Object.keys(fallbackPatch).length <= 1) {
-        return;
-      }
-      const retry = await this.client
-        .from('player_state')
-        .update(fallbackPatch)
-        .eq('room_id', roomId);
-      if (retry.error) {
-        throw new Error(retry.error.message);
-      }
-      return;
+      ({ error } = await attemptUpdate());
     }
 
     if (error) {

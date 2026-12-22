@@ -19,6 +19,11 @@ export function TopHud() {
   const stars = useGameStore((s) => s.stars);
   const pearls = useGameStore((s) => s.pearls);
   const partnerMode = useGameStore((s) => s.partnerMode);
+  const partnerName = useGameStore((s) => s.partnerName);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
+  const peerPresence = useGameStore((s) => s.peerPresence);
   const islandPickerOpen = useGameStore((s) => s.islandPickerOpen);
   const setIslandPickerOpen = useGameStore((s) => s.setIslandPickerOpen);
   const setSettingsOpen = useGameStore((s) => s.setSettingsOpen);
@@ -38,6 +43,11 @@ export function TopHud() {
   }, []);
 
   const currentIsland = ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0];
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const isPlayingBear = activeRole === 'partner';
+  const peerName =
+    peerPresence.name?.trim() ||
+    (peerPresence.role === 'partner' ? partnerName || 'Boy Bear' : 'Cloud-Pup');
 
   return (
     <header
@@ -54,27 +64,49 @@ export function TopHud() {
           type="button"
           onClick={() => setIslandPickerOpen(!islandPickerOpen)}
           aria-expanded={islandPickerOpen}
-          className="cozy-pill flex items-center gap-2 px-3 py-1.5 text-left transition active:scale-95"
+          className="cozy-pill flex max-w-[194px] items-center gap-2 px-3 py-1.5 text-left transition active:scale-95"
         >
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#FFE4EE] text-xs">
             🏝️
           </span>
-          <div className="leading-tight">
+          <div className="min-w-0 leading-tight">
             <div className="font-display flex items-center gap-1 text-[13px] font-semibold text-[#4A3846]">
               <span className="max-w-[112px] truncate">{currentIsland.name}</span>
               <ChevronDown
-                className={`h-3.5 w-3.5 text-[#D65A8A] transition-transform ${
+                className={`h-3.5 w-3.5 shrink-0 text-[#D65A8A] transition-transform ${
                   islandPickerOpen ? 'rotate-180' : ''
                 }`}
               />
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#8A7383]">
-              <span>{timeStr}</span>
-              {partnerMode && (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FFE6F0] px-1.5 py-0.2 text-[9px] font-extrabold text-[#C24B79]">
-                  <Users className="h-2.5 w-2.5" />
-                  Co-op
+            <div className="flex max-w-[132px] items-center gap-1 text-[10px] font-bold text-[#8A7383]">
+              <span className="shrink-0">{timeStr}</span>
+              {isPlayingBear && (
+                <span
+                  title="Playing as Boy Bear"
+                  aria-label="Playing as Boy Bear"
+                  className="inline-flex shrink-0 items-center rounded-full bg-[#FFF0E2] px-1 text-[9px] leading-tight font-extrabold text-[#9A5B2A]"
+                >
+                  🐻
                 </span>
+              )}
+              {peerPresence.online ? (
+                <span
+                  title={`${peerName} here`}
+                  className={`inline-flex min-w-0 items-center gap-1 rounded-full bg-[#E6F8EE] px-1.5 py-0.2 text-[9px] font-extrabold text-[#2E7A56] ${
+                    isPlayingBear ? 'max-w-[60px]' : 'max-w-[82px]'
+                  }`}
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38C27D]" />
+                  <span className="truncate">{peerName} here</span>
+                </span>
+              ) : (
+                partnerMode &&
+                !isPlayingBear && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#FFE6F0] px-1.5 py-0.2 text-[9px] font-extrabold text-[#C24B79]">
+                    <Users className="h-2.5 w-2.5" />
+                    Co-op
+                  </span>
+                )
               )}
             </div>
           </div>

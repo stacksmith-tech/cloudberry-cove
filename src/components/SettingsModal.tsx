@@ -30,7 +30,9 @@ export function SettingsModal() {
   const syncMode = useGameStore((s) => s.syncMode);
   const realtimeConnected = useGameStore((s) => s.realtimeConnected);
   const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const userEmail = useGameStore((s) => s.userEmail);
+  const setLocalPersonaRole = useGameStore((s) => s.setLocalPersonaRole);
   const togglePartnerMode = useGameStore((s) => s.togglePartnerMode);
   const setPartnerName = useGameStore((s) => s.setPartnerName);
   const toggleSound = useGameStore((s) => s.toggleSound);
@@ -95,6 +97,52 @@ export function SettingsModal() {
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </button>
+
+          {/* Local Offline Dev Character Switcher */}
+          {syncMode === 'local' && (
+            <div className="rounded-2xl border border-[#F4E3EC] bg-[#FFF8FA] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between px-0.5">
+                <span className="font-display text-xs font-semibold text-[#4A3846]">
+                  Play as Character
+                </span>
+                <span className="rounded-full bg-[#F5EAF0] px-2 py-0.5 text-[9.5px] font-extrabold text-[#8A7383]">
+                  Local Dev
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Play as Character"
+                className="grid grid-cols-2 gap-1.5 rounded-full bg-[#F7EBF1] p-1"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLocalPersonaRole('player')}
+                  aria-pressed={localPersonaRole === 'player'}
+                  className={`font-display flex items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-bold transition active:scale-[0.98] ${
+                    localPersonaRole === 'player'
+                      ? 'bg-[#D65A8A] text-white shadow-[0_4px_12px_rgba(214,90,138,0.28)]'
+                      : 'text-[#6E5968] hover:bg-white/70'
+                  }`}
+                >
+                  <span aria-hidden="true">🐶</span>
+                  <span>Cloud-Pup</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocalPersonaRole('partner')}
+                  aria-pressed={localPersonaRole === 'partner'}
+                  className={`font-display flex items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-bold transition active:scale-[0.98] ${
+                    localPersonaRole === 'partner'
+                      ? 'bg-[#D65A8A] text-white shadow-[0_4px_12px_rgba(214,90,138,0.28)]'
+                      : 'text-[#6E5968] hover:bg-white/70'
+                  }`}
+                >
+                  <span aria-hidden="true">🐻</span>
+                  <span>Boy Bear</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Partner Mode Toggle */}
           <div className="rounded-2xl border border-[#F4E3EC] bg-[#FFF8FA] p-3">

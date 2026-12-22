@@ -17,6 +17,10 @@ export type QuestPace = 'gentle' | 'today' | 'anytime';
 
 export type RoomRole = 'player' | 'partner';
 
+export type AvatarSpecies = 'cloud-pup' | 'bear';
+
+export type HangoutEmote = 'wave' | 'heart' | 'jump' | 'chill';
+
 export type ViewMode = 'island' | 'partner';
 
 export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated' | 'offline';
@@ -311,6 +315,34 @@ export interface MysteryBoxResult {
   boxName?: string;
 }
 
+export interface ChatMessage {
+  id: string;
+  senderRole: RoomRole;
+  senderName: string;
+  text: string;
+  emote?: HangoutEmote | null;
+  createdAt: number;
+}
+
+export interface PeerPresenceState {
+  role: RoomRole;
+  name: string;
+  online: boolean;
+  sceneLocation: SceneLocation;
+  islandId: IslandId;
+  position: [number, number, number];
+  emote: HangoutEmote | null;
+  emoteNonce: number;
+  lastSeenAt: number;
+}
+
+export interface SpeechBubbleState {
+  text: string;
+  emote?: HangoutEmote | null;
+  expiresAt: number;
+  nonce: number;
+}
+
 export interface RewardToast {
   id: number;
   message: string;
@@ -331,9 +363,11 @@ export interface PersistedGameState {
   unlockedIslandIds: IslandId[];
   unlockedOutfitIds: string[];
   equippedOutfit: EquippedOutfit;
+  partnerEquippedOutfit: EquippedOutfit;
   bagItems: BagItem[];
   cottageState: CottageState;
   mailboxMessages: MailboxMessage[];
+  chatMessages: ChatMessage[];
   partnerMode: boolean;
   partnerName: string;
   soundEnabled: boolean;

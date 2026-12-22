@@ -1,13 +1,16 @@
 import type {
   BagItem,
+  ChatMessage,
   CottageState,
   EquippedOutfit,
+  HangoutEmote,
   IslandId,
   MailboxMessage,
   PersistedGameState,
   Quest,
   QuestUpdatePatch,
   RoomRole,
+  SceneLocation,
   SyncMode,
 } from '../types/game';
 
@@ -32,15 +35,30 @@ export interface PlayerStateSnapshot {
   unlockedIslandIds: IslandId[];
   unlockedOutfitIds: string[];
   equippedOutfit: EquippedOutfit;
+  partnerEquippedOutfit: EquippedOutfit;
   bagItems: BagItem[];
   cottageState: CottageState;
   mailboxMessages: MailboxMessage[];
+  chatMessages?: ChatMessage[];
   partnerMode: boolean;
   partnerName: string;
   updatedAt: number;
 }
 
 export type PlayerStatePatch = Partial<Omit<PlayerStateSnapshot, 'updatedAt'>>;
+
+export interface HangoutPresencePayload {
+  role: RoomRole;
+  name: string;
+  sceneLocation: SceneLocation;
+  islandId: IslandId;
+  position: [number, number, number];
+}
+
+export interface HangoutBroadcastPayload extends HangoutPresencePayload {
+  emote?: HangoutEmote | null;
+  emoteNonce?: number;
+}
 
 export interface CompleteQuestResult {
   alreadyCompleted: boolean;
@@ -55,6 +73,9 @@ export interface RealtimeChangeHandlers {
   onQuestUpsert: (quest: Quest) => void;
   onQuestDelete: (questId: string) => void;
   onPlayerStateChange: (state: PlayerStateSnapshot) => void;
+  onChatMessage?: (message: ChatMessage) => void;
+  onPeerBroadcast?: (payload: HangoutBroadcastPayload) => void;
+  onPresenceSync?: (members: HangoutPresencePayload[]) => void;
   onConnectionChange?: (connected: boolean) => void;
 }
 
@@ -86,9 +107,13 @@ export interface CloudSyncAdapter extends SyncAdapter {
   hydrateRoom(roomId: string): Promise<{
     playerState: PlayerStateSnapshot | null;
     quests: Quest[];
+    chatMessages: ChatMessage[];
   }>;
   subscribeToRoom(roomId: string, handlers: RealtimeChangeHandlers): Promise<() => void>;
   unsubscribeFromRoom(): Promise<void>;
+  trackPresence(payload: HangoutPresencePayload): Promise<void>;
+  broadcastHangout(payload: HangoutBroadcastPayload): Promise<void>;
+  insertChatMessage(roomId: string, msg: ChatMessage): Promise<ChatMessage>;
   completeQuestAtomic(questId: string): Promise<CompleteQuestResult>;
   insertQuest(roomId: string, quest: Quest): Promise<Quest>;
   insertQuests(roomId: string, quests: Quest[]): Promise<Quest[]>;

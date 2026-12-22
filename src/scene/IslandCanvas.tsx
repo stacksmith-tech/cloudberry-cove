@@ -1,13 +1,91 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
+import type { SpeechBubbleState } from '../types/game';
 import { AvatarRig } from './AvatarRig';
 import { CottageInterior } from './CottageInterior';
 import { IslandWorld } from './IslandWorld';
+
+const EMOTE_ONLY_TEXTS = new Set(['👋', '❤️', '✨', '☕', '🐻', '🐶']);
+
+interface AvatarBubbleOverlayProps {
+  anchorRef: RefObject<HTMLDivElement | null>;
+  speechBubble?: SpeechBubbleState | null;
+  nameTag?: string | null;
+  isOnline?: boolean;
+}
+
+function AvatarBubbleOverlay({
+  anchorRef,
+  speechBubble = null,
+  nameTag = null,
+  isOnline = false,
+}: AvatarBubbleOverlayProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!speechBubble) return;
+    const now = Date.now();
+    setNowMs(now);
+    const remaining = speechBubble.expiresAt - now;
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, remaining + 30);
+    return () => window.clearTimeout(timer);
+  }, [speechBubble?.nonce, speechBubble?.expiresAt]);
+
+  const showSpeechBubble = Boolean(
+    speechBubble && speechBubble.text.trim().length > 0 && nowMs < speechBubble.expiresAt
+  );
+  const showNameTag = Boolean(!showSpeechBubble && nameTag && nameTag.trim().length > 0);
+  const isEmoteOnly =
+    showSpeechBubble && speechBubble ? EMOTE_ONLY_TEXTS.has(speechBubble.text.trim()) : false;
+
+  return (
+    <div
+      ref={anchorRef}
+      className="pointer-events-none absolute top-0 left-0 pb-1 will-change-transform select-none"
+      style={{ opacity: 0 }}
+    >
+      {showSpeechBubble && speechBubble ? (
+        <div className="pointer-events-none flex flex-col items-center select-none">
+          <div
+            className={`rounded-[16px] border-[1.5px] border-[#EED7E3] bg-[#FFFDF9]/98 text-center shadow-[0_6px_16px_rgba(124,78,104,0.18)] ${
+              isEmoteOnly
+                ? 'px-2.5 py-1 text-[18px] leading-none'
+                : 'font-display max-w-[184px] w-max px-3 py-1.5 text-[11.5px] leading-snug font-bold text-[#4A3846] break-words'
+            }`}
+          >
+            {speechBubble.text}
+          </div>
+          <span
+            aria-hidden="true"
+            className="-mt-[5px] block h-2.5 w-2.5 rotate-45 rounded-[2px] border-r-[1.5px] border-b-[1.5px] border-[#EED7E3] bg-[#FFFDF9]"
+          />
+        </div>
+      ) : showNameTag ? (
+        <div
+          className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border border-white/95 bg-[#FFFDF9]/92 px-2.5 py-0.5 font-display text-[10.5px] font-bold whitespace-nowrap text-[#5C4656] shadow-[0_3px_10px_rgba(124,78,104,0.12)] select-none ${
+            isOnline ? 'opacity-100' : 'opacity-85'
+          }`}
+        >
+          {isOnline && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-[#4CD98B] ring-2 ring-[#4CD98B]/25"
+            />
+          )}
+          <span>{nameTag}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function IslandOrbitControls() {
   const controlsRef = useRef<OrbitControlsImpl>(null);
@@ -100,10 +178,22 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
 
 export function IslandCanvas() {
   const activeIslandId = useGameStore((s) => s.activeIslandId);
-  const partnerMode = useGameStore((s) => s.partnerMode);
+  const partnerName = useGameStore((s) => s.partnerName);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
   const cottageState = useGameStore((s) => s.cottageState);
   const decorateMode = useGameStore((s) => s.decorateMode);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
+  const equippedOutfit = useGameStore((s) => s.equippedOutfit);
+  const partnerEquippedOutfit = useGameStore((s) => s.partnerEquippedOutfit);
+  const peerPresence = useGameStore((s) => s.peerPresence);
+  const speechBubbles = useGameStore((s) => s.speechBubbles);
+  const localEmote = useGameStore((s) => s.localEmote);
+  const localEmoteNonce = useGameStore((s) => s.localEmoteNonce);
+
+  const localOverlayRef = useRef<HTMLDivElement | null>(null);
+  const peerOverlayRef = useRef<HTMLDivElement | null>(null);
 
   const island = useMemo(
     () => ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0],
@@ -111,6 +201,19 @@ export function IslandCanvas() {
   );
 
   const isCottage = sceneLocation === 'cottage';
+  const localRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const peerRole = localRole === 'partner' ? 'player' : 'partner';
+
+  const localSpecies = localRole === 'partner' ? 'bear' : 'cloud-pup';
+  const peerSpecies = peerRole === 'partner' ? 'bear' : 'cloud-pup';
+  const localEquipped = localRole === 'partner' ? partnerEquippedOutfit : equippedOutfit;
+  const peerEquipped = peerRole === 'partner' ? partnerEquippedOutfit : equippedOutfit;
+  const peerNameTag = peerRole === 'partner' ? partnerName : 'Cloud-Pup';
+
+  const showPeerOnIsland =
+    !isCottage && (!peerPresence.online || peerPresence.sceneLocation === 'island');
+  const showPeerInCottage =
+    isCottage && (!peerPresence.online || peerPresence.sceneLocation === 'cottage');
 
   return (
     <div
@@ -156,9 +259,27 @@ export function IslandCanvas() {
             )}
 
             <CottageInterior />
-            <AvatarRig key="cottage-avatar" />
-            {partnerMode && (
-              <AvatarRig key="cottage-buddy" isPartnerBuddy buddyPosition={[0.95, 0, 1.05]} />
+            <AvatarRig
+              key={`cottage-local-${localRole}`}
+              species={localSpecies}
+              controlMode="local"
+              equippedOverride={localEquipped}
+              emote={localEmote}
+              emoteNonce={localEmoteNonce}
+              overlayRef={localOverlayRef}
+            />
+            {showPeerInCottage && (
+              <AvatarRig
+                key={`cottage-peer-${peerRole}`}
+                species={peerSpecies}
+                controlMode={peerPresence.online ? 'remote' : 'static-buddy'}
+                remoteTarget={peerPresence.position}
+                buddyPosition={[0.95, 0, 1.05]}
+                equippedOverride={peerEquipped}
+                emote={peerPresence.emote}
+                emoteNonce={peerPresence.emoteNonce}
+                overlayRef={peerOverlayRef}
+              />
             )}
 
             <CottageOrbitControls decorateMode={decorateMode} />
@@ -173,15 +294,52 @@ export function IslandCanvas() {
             <directionalLight position={[-6, 5, -6]} intensity={0.48} color="#D4ECFF" />
 
             <IslandWorld />
-            <AvatarRig key="island-avatar" />
-            {partnerMode && (
-              <AvatarRig key="island-buddy" isPartnerBuddy buddyPosition={[0.75, 0, -0.55]} />
+            <AvatarRig
+              key={`island-local-${localRole}`}
+              species={localSpecies}
+              controlMode="local"
+              equippedOverride={localEquipped}
+              emote={localEmote}
+              emoteNonce={localEmoteNonce}
+              overlayRef={localOverlayRef}
+            />
+            {showPeerOnIsland && (
+              <AvatarRig
+                key={`island-peer-${peerRole}`}
+                species={peerSpecies}
+                controlMode={peerPresence.online ? 'remote' : 'static-buddy'}
+                remoteTarget={peerPresence.position}
+                buddyPosition={[0.95, 0, -0.55]}
+                equippedOverride={peerEquipped}
+                emote={peerPresence.emote}
+                emoteNonce={peerPresence.emoteNonce}
+                overlayRef={peerOverlayRef}
+              />
             )}
 
             <IslandOrbitControls />
           </>
         )}
       </Canvas>
+
+      {/* Lightweight 3D-projected DOM overlay for floating speech bubbles & peer name tag */}
+      <div
+        aria-live="polite"
+        className="pointer-events-none absolute inset-0 z-10 overflow-hidden select-none"
+      >
+        <AvatarBubbleOverlay
+          anchorRef={localOverlayRef}
+          speechBubble={speechBubbles[localRole]}
+        />
+        {(showPeerOnIsland || showPeerInCottage) && (
+          <AvatarBubbleOverlay
+            anchorRef={peerOverlayRef}
+            speechBubble={speechBubbles[peerRole]}
+            nameTag={peerNameTag}
+            isOnline={peerPresence.online}
+          />
+        )}
+      </div>
     </div>
   );
 }

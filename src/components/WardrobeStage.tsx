@@ -10,9 +10,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AvatarRig } from '../scene/AvatarRig';
-import type { EquippedOutfit, OutfitSlot } from '../types/game';
+import type { AvatarSpecies, EquippedOutfit, OutfitSlot } from '../types/game';
 
 export interface WardrobeStageProps {
+  species?: AvatarSpecies;
   activeSlot: OutfitSlot | null;
   onSelectSlot: (slot: OutfitSlot | null) => void;
   equippedOutfit: EquippedOutfit;
@@ -137,6 +138,7 @@ function FloatingStageSparkles() {
 }
 
 export function WardrobeStage({
+  species = 'cloud-pup',
   activeSlot,
   onSelectSlot,
   equippedOutfit,
@@ -186,7 +188,8 @@ export function WardrobeStage({
 
           <AvatarRig
             turntableMode
-            equippedOverride={previewOutfit ?? undefined}
+            species={species}
+            equippedOverride={previewOutfit ?? equippedOutfit}
           />
 
           <OrbitControls

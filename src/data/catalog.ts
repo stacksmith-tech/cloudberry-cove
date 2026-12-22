@@ -1,5 +1,7 @@
 import type {
   BagItem,
+  ChatMessage,
+  EquippedOutfit,
   IslandConfig,
   MysteryBoxConfig,
   OutfitPiece,
@@ -656,9 +658,29 @@ export const DEFAULT_QUESTS: Quest[] = [
   },
 ];
 
+export const DEFAULT_PARTNER_EQUIPPED_OUTFIT: EquippedOutfit = {
+  hat: null,
+  top: 'cloud-post-top',
+  bottom: null,
+  accessory: null,
+};
+
+export function createDefaultChatMessages(partnerName = 'Mochi'): ChatMessage[] {
+  return [
+    {
+      id: 'chat-welcome-bear',
+      senderRole: 'partner',
+      senderName: partnerName,
+      text: "Hey! I'm hanging out by the cottage whenever you want to chill 🐻",
+      emote: 'wave',
+      createdAt: Date.now() - 60_000,
+    },
+  ];
+}
+
 export function createInitialPersistedState(): PersistedGameState {
   return {
-    version: 3,
+    version: 4,
     stars: 95,
     pearls: 18,
     level: 1,
@@ -675,6 +697,7 @@ export function createInitialPersistedState(): PersistedGameState {
       bottom: null,
       accessory: null,
     },
+    partnerEquippedOutfit: { ...DEFAULT_PARTNER_EQUIPPED_OUTFIT },
     bagItems: [
       {
         ...COLLECTIBLE_POOL[0],
@@ -687,6 +710,7 @@ export function createInitialPersistedState(): PersistedGameState {
     ],
     cottageState: createDefaultCottageState(),
     mailboxMessages: createDefaultMailboxMessages(),
+    chatMessages: createDefaultChatMessages('Mochi'),
     partnerMode: false,
     partnerName: 'Mochi',
     soundEnabled: true,

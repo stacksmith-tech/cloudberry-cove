@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -10,6 +10,7 @@ import {
 import { OUTFIT_CATALOG, OUTFIT_SETS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
 import type {
+  AvatarSpecies,
   EquippedOutfit,
   OutfitPiece,
   OutfitSetId,
@@ -30,11 +31,19 @@ const SLOT_LABELS: Record<OutfitSlot, string> = {
 export function OutfitsSheet() {
   const pearls = useGameStore((s) => s.pearls);
   const unlockedOutfitIds = useGameStore((s) => s.unlockedOutfitIds);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const equippedOutfit = useGameStore((s) => s.equippedOutfit);
+  const partnerEquippedOutfit = useGameStore((s) => s.partnerEquippedOutfit);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const unlockOutfitPiece = useGameStore((s) => s.unlockOutfitPiece);
   const toggleEquipOutfitPiece = useGameStore((s) => s.toggleEquipOutfitPiece);
   const equipOutfitSet = useGameStore((s) => s.equipOutfitSet);
+
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const activeSpecies: AvatarSpecies = activeRole === 'partner' ? 'bear' : 'cloud-pup';
+  const activeEquipped = activeRole === 'partner' ? partnerEquippedOutfit : equippedOutfit;
 
   const [activeSlot, setActiveSlot] = useState<OutfitSlot | null>(null);
   const [collectionFilter, setCollectionFilter] = useState<'all' | OutfitSetId>('all');
@@ -43,6 +52,11 @@ export function OutfitsSheet() {
   );
   const [previewOutfit, setPreviewOutfit] = useState<EquippedOutfit | null>(null);
   const [previewLabel, setPreviewLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreviewOutfit(null);
+    setPreviewLabel(null);
+  }, [activeRole]);
 
   const pieceById = useMemo(() => {
     const map = new Map<string, OutfitPiece>();
@@ -88,7 +102,7 @@ export function OutfitsSheet() {
   };
 
   const previewSinglePiece = (piece: OutfitPiece) => {
-    const base = previewOutfit ?? equippedOutfit;
+    const base = previewOutfit ?? activeEquipped;
     setPreviewOutfit({
       ...base,
       [piece.slot]: piece.id,
@@ -156,16 +170,17 @@ export function OutfitsSheet() {
   const isSelectedSetFullyWorn =
     selectedSet !== undefined &&
     SLOT_ORDER.every(
-      (slot) => equippedOutfit[slot] === selectedSet.pieceIds[slot]
+      (slot) => activeEquipped[slot] === selectedSet.pieceIds[slot]
     );
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-2.5 overflow-x-hidden">
       {/* Live 3D Turntable Stage with Left Slot Toggles */}
       <WardrobeStage
+        species={activeSpecies}
         activeSlot={activeSlot}
         onSelectSlot={setActiveSlot}
-        equippedOutfit={equippedOutfit}
+        equippedOutfit={activeEquipped}
         previewOutfit={previewOutfit}
         previewLabel={previewLabel}
         onClearPreview={clearPreview}
@@ -231,7 +246,7 @@ export function OutfitsSheet() {
             ? unlockedSet.has(activeSlotPiece.id)
             : false;
           const slotEquipped = activeSlotPiece
-            ? equippedOutfit[activeSlotPiece.slot] === activeSlotPiece.id
+            ? activeEquipped[activeSlotPiece.slot] === activeSlotPiece.id
             : false;
           const canAffordSlot = activeSlotPiece
             ? pearls >= activeSlotPiece.costPearls
@@ -405,7 +420,7 @@ export function OutfitsSheet() {
           <div className="flex flex-col gap-1.5">
             {selectedSetPieces.map(({ slot, piece }) => {
               const owned = unlockedSet.has(piece.id);
-              const equipped = equippedOutfit[slot] === piece.id;
+              const equipped = activeEquipped[slot] === piece.id;
               const isPreviewed = previewOutfit?.[slot] === piece.id;
               const isHighlightedSlot = activeSlot === slot;
               const canAfford = pearls >= piece.costPearls;

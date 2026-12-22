@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import {
   COLLECTIBLE_POOL,
+  createDefaultChatMessages,
   createInitialPersistedState,
+  DEFAULT_PARTNER_EQUIPPED_OUTFIT,
   ISLANDS,
   MYSTERY_BOXES,
   OUTFIT_CATALOG,
@@ -29,9 +31,11 @@ import {
 } from '../sync';
 import type {
   AuthStatus,
+  ChatMessage,
   CottageSlotId,
   CottageState,
   EquippedOutfit,
+  HangoutEmote,
   IslandId,
   MailboxMessage,
   MysteryBoxResult,
@@ -39,6 +43,7 @@ import type {
   OutfitSetId,
   OutfitSlot,
   PartnerQuestInput,
+  PeerPresenceState,
   PersistedGameState,
   PlacedFurniture,
   Quest,
@@ -48,6 +53,7 @@ import type {
   RoomRole,
   SceneLocation,
   SendPartnerMailInput,
+  SpeechBubbleState,
   SyncMode,
   TabId,
   ViewMode,
@@ -69,6 +75,15 @@ export interface GameStore extends PersistedGameState {
   ambientEnabled: boolean;
   musicVolume: number; // 0..1
   ambientVolume: number; // 0..1
+
+  // Phase 6 Live 2-Person Hangout, Chat & Emote state
+  chatOpen: boolean;
+  unreadChatCount: number;
+  localPersonaRole: RoomRole;
+  peerPresence: PeerPresenceState;
+  speechBubbles: Record<RoomRole, SpeechBubbleState | null>;
+  localEmote: HangoutEmote | null;
+  localEmoteNonce: number;
 
   // Ephemeral UI & 3D runtime state
   hydrated: boolean;
@@ -138,6 +153,12 @@ export interface GameStore extends PersistedGameState {
   sendPartnerMail: (input: SendPartnerMailInput) => void;
   claimMailboxMessage: (messageId: string) => void;
 
+  // Phase 6 Live Hangout, Chat & Persona actions
+  setLocalPersonaRole: (role: RoomRole) => void;
+  setChatOpen: (open: boolean) => void;
+  sendChatMessage: (text: string) => void;
+  sendEmote: (emote: HangoutEmote) => void;
+
   dismissToast: () => void;
   resetAllProgress: () => Promise<void>;
 }
@@ -149,7 +170,77 @@ let activeUserId: string | null = null;
 let inFlightBootstrap: { userId: string; promise: Promise<boolean> } | null = null;
 let sessionEpoch = 0;
 let toastSeq = 1;
+let speechBubbleSeq = 1;
 const inFlightCompletions = new Set<string>();
+
+const EMOTE_BUBBLE_TEXT: Record<HangoutEmote, string> = {
+  wave: '👋',
+  heart: '❤️',
+  jump: '✨',
+  chill: '☕',
+};
+
+const VALID_EMOTES = new Set<HangoutEmote>(['wave', 'heart', 'jump', 'chill']);
+
+function getActivePersonaRole(state: {
+  syncMode: SyncMode;
+  userRole: RoomRole;
+  localPersonaRole: RoomRole;
+}): RoomRole {
+  return state.syncMode === 'supabase' ? state.userRole : state.localPersonaRole;
+}
+
+function createDefaultPeerPresence(peerRole: RoomRole, partnerName: string): PeerPresenceState {
+  return {
+    role: peerRole,
+    name: peerRole === 'partner' ? partnerName : 'Cloud-Pup',
+    online: false,
+    sceneLocation: 'island',
+    islandId: 'cloudberry-cove',
+    position: [0.95, 0, -0.55],
+    emote: null,
+    emoteNonce: 0,
+    lastSeenAt: 0,
+  };
+}
+
+function sanitizeChatMessages(raw: unknown, partnerName: string): ChatMessage[] {
+  if (!Array.isArray(raw)) {
+    return createDefaultChatMessages(partnerName);
+  }
+  const clean: ChatMessage[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const m = entry as Record<string, unknown>;
+    if (typeof m.id !== 'string' || !m.id.trim() || seenIds.has(m.id)) continue;
+    const text = typeof m.text === 'string' ? m.text.trim().slice(0, 160) : '';
+    if (!text) continue;
+    const senderRole: RoomRole = m.senderRole === 'partner' ? 'partner' : 'player';
+    const senderName =
+      typeof m.senderName === 'string' && m.senderName.trim()
+        ? m.senderName.trim().slice(0, 24)
+        : senderRole === 'partner'
+          ? partnerName
+          : 'Cloud-Pup';
+    const emote: HangoutEmote | null =
+      typeof m.emote === 'string' && VALID_EMOTES.has(m.emote as HangoutEmote)
+        ? (m.emote as HangoutEmote)
+        : null;
+    const createdAt =
+      typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? m.createdAt : Date.now();
+    seenIds.add(m.id);
+    clean.push({
+      id: m.id,
+      senderRole,
+      senderName,
+      text,
+      emote,
+      createdAt,
+    });
+  }
+  return clean.length > 0 ? clean.slice(-80) : createDefaultChatMessages(partnerName);
+}
 
 const VALID_ISLAND_IDS = new Set<IslandId>(ISLANDS.map((i) => i.id));
 const LEGACY_ISLAND_MAP: Record<string, IslandId> = {
@@ -338,29 +429,43 @@ function sanitizePlayerStateFields(src: Record<string, unknown>) {
     if (mapped) unlockedOutfitSet.add(mapped);
   }
 
-  const rawEquipped =
-    src.equippedOutfit && typeof src.equippedOutfit === 'object'
-      ? (src.equippedOutfit as Record<string, unknown>)
-      : {};
+  const sanitizeEquipped = (
+    rawVal: unknown,
+    fallback?: EquippedOutfit
+  ): EquippedOutfit => {
+    if (!rawVal || typeof rawVal !== 'object') {
+      if (fallback) {
+        return { ...fallback };
+      }
+      return { hat: null, top: null, bottom: null, accessory: null };
+    }
+    const rawObj = rawVal as Record<string, unknown>;
+    const result: EquippedOutfit = {
+      hat: null,
+      top: null,
+      bottom: null,
+      accessory: null,
+    };
 
-  const equippedOutfit: EquippedOutfit = {
-    hat: null,
-    top: null,
-    bottom: null,
-    accessory: null,
-  };
-
-  for (const slot of OUTFIT_SLOTS) {
-    const rawSlotVal =
-      slot === 'bottom' ? (rawEquipped.bottom ?? rawEquipped.shoes) : rawEquipped[slot];
-    const mappedId = mapOutfitPieceId(rawSlotVal);
-    if (mappedId) {
-      const piece = VALID_PIECE_MAP.get(mappedId);
-      if (piece && piece.slot === slot && unlockedOutfitSet.has(mappedId)) {
-        equippedOutfit[slot] = mappedId;
+    for (const slot of OUTFIT_SLOTS) {
+      const rawSlotVal =
+        slot === 'bottom' ? (rawObj.bottom ?? rawObj.shoes) : rawObj[slot];
+      const mappedId = mapOutfitPieceId(rawSlotVal);
+      if (mappedId) {
+        const piece = VALID_PIECE_MAP.get(mappedId);
+        if (piece && piece.slot === slot && unlockedOutfitSet.has(mappedId)) {
+          result[slot] = mappedId;
+        }
       }
     }
-  }
+    return result;
+  };
+
+  const equippedOutfit = sanitizeEquipped(src.equippedOutfit);
+  const partnerEquippedOutfit = sanitizeEquipped(
+    src.partnerEquippedOutfit,
+    DEFAULT_PARTNER_EQUIPPED_OUTFIT
+  );
 
   const num = (v: unknown, fallback: number) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
@@ -379,6 +484,7 @@ function sanitizePlayerStateFields(src: Record<string, unknown>) {
     unlockedIslandIds: Array.from(unlockedIslandSet),
     unlockedOutfitIds: Array.from(unlockedOutfitSet),
     equippedOutfit,
+    partnerEquippedOutfit,
     bagItems: Array.isArray(src.bagItems)
       ? (src.bagItems as PersistedGameState['bagItems'])
       : defaults.bagItems,
@@ -401,12 +507,13 @@ function migratePersistedState(raw: unknown): PersistedGameState {
   const fields = sanitizePlayerStateFields(src);
 
   return {
-    version: 3,
+    version: 4,
     ...fields,
     quests:
       Array.isArray(src.quests) && src.quests.length > 0
         ? (src.quests as Quest[])
         : defaults.quests,
+    chatMessages: sanitizeChatMessages(src.chatMessages, fields.partnerName),
     soundEnabled:
       typeof src.soundEnabled === 'boolean' ? src.soundEnabled : defaults.soundEnabled,
   };
@@ -414,7 +521,7 @@ function migratePersistedState(raw: unknown): PersistedGameState {
 
 function extractPersisted(state: GameStore): PersistedGameState {
   return {
-    version: 3,
+    version: 4,
     stars: state.stars,
     pearls: state.pearls,
     level: state.level,
@@ -426,9 +533,11 @@ function extractPersisted(state: GameStore): PersistedGameState {
     unlockedIslandIds: state.unlockedIslandIds,
     unlockedOutfitIds: state.unlockedOutfitIds,
     equippedOutfit: state.equippedOutfit,
+    partnerEquippedOutfit: state.partnerEquippedOutfit,
     bagItems: state.bagItems,
     cottageState: state.cottageState,
     mailboxMessages: state.mailboxMessages,
+    chatMessages: state.chatMessages,
     partnerMode: state.partnerMode,
     partnerName: state.partnerName,
     soundEnabled: state.soundEnabled,
@@ -542,7 +651,52 @@ export const useGameStore = create<GameStore>((set, get) => {
     set((prev) => ({
       ...prev,
       ...clean,
+      peerPresence:
+        prev.peerPresence.role === 'partner'
+          ? { ...prev.peerPresence, name: clean.partnerName }
+          : prev.peerPresence,
     }));
+  };
+
+  const publishLocalHangout = (
+    override?: {
+      sceneLocation?: SceneLocation;
+      islandId?: IslandId;
+      position?: [number, number, number];
+      emote?: HangoutEmote | null;
+      emoteNonce?: number;
+    },
+    alsoTrackPresence = false
+  ) => {
+    const state = get();
+    const cloud = getCloudContext(state);
+    if (!cloud) return;
+
+    const role = getActivePersonaRole(state);
+    const name = role === 'partner' ? state.partnerName : 'Cloud-Pup';
+    const sceneLocation = override?.sceneLocation ?? state.sceneLocation;
+    const islandId = override?.islandId ?? state.activeIslandId;
+    const position = override?.position ?? state.avatarTarget;
+
+    void cloud.adapter.broadcastHangout({
+      role,
+      name,
+      sceneLocation,
+      islandId,
+      position,
+      emote: override?.emote ?? null,
+      emoteNonce: override?.emoteNonce,
+    });
+
+    if (alsoTrackPresence) {
+      void cloud.adapter.trackPresence({
+        role,
+        name,
+        sceneLocation,
+        islandId,
+        position,
+      });
+    }
   };
 
   const bootstrapCloudSession = (
@@ -590,7 +744,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         return false;
       }
 
-      const { playerState, quests } = await adapter.hydrateRoom(membership.roomId);
+      const { playerState, quests, chatMessages } = await adapter.hydrateRoom(membership.roomId);
       if (epoch !== sessionEpoch || activeAdapter !== adapter) {
         return false;
       }
@@ -599,21 +753,32 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? sanitizePlayerStateFields(playerState as unknown as Record<string, unknown>)
         : null;
 
+      // Partner lands directly on the live 3D island unless URL explicitly requests /partner
       const urlMode = getViewModeFromUrl();
-      const resolvedViewMode: ViewMode = membership.role === 'partner' ? 'partner' : urlMode;
+      const resolvedViewMode: ViewMode = urlMode;
       syncUrlToViewMode(resolvedViewMode);
+
+      const resolvedPartnerName = sanitizedState?.partnerName ?? get().partnerName;
+      const peerRole: RoomRole = membership.role === 'partner' ? 'player' : 'partner';
+      const resolvedChatMessages =
+        chatMessages.length > 0 ? chatMessages : createDefaultChatMessages(resolvedPartnerName);
 
       activeUserId = session.userId;
       set((prev) => ({
         ...prev,
         ...(sanitizedState ?? {}),
         quests,
+        chatMessages: resolvedChatMessages,
+        unreadChatCount: 0,
         syncMode: 'supabase',
         authStatus: 'authenticated',
         authError: null,
         userEmail: session.email,
         roomId: membership.roomId,
         userRole: membership.role,
+        localPersonaRole: membership.role,
+        peerPresence: createDefaultPeerPresence(peerRole, resolvedPartnerName),
+        speechBubbles: { player: null, partner: null },
         viewMode: resolvedViewMode,
         hydrated: true,
       }));
@@ -634,8 +799,123 @@ export const useGameStore = create<GameStore>((set, get) => {
         onPlayerStateChange: (snapshot) => {
           applyPlayerStateSnapshot(snapshot);
         },
+        onChatMessage: (message) => {
+          set((prev) => {
+            if (prev.chatMessages.some((m) => m.id === message.id)) {
+              return prev;
+            }
+            const activeRole = getActivePersonaRole(prev);
+            const isFromPeer = message.senderRole !== activeRole;
+            const now = Date.now();
+            const nextChatMessages = [...prev.chatMessages, message].slice(-80);
+            const nextSpeechBubbles = isFromPeer
+              ? {
+                  ...prev.speechBubbles,
+                  [message.senderRole]: {
+                    text: message.text,
+                    emote: message.emote ?? null,
+                    expiresAt: now + 6500,
+                    nonce: ++speechBubbleSeq,
+                  },
+                }
+              : prev.speechBubbles;
+            return {
+              chatMessages: nextChatMessages,
+              unreadChatCount:
+                isFromPeer && !prev.chatOpen ? prev.unreadChatCount + 1 : prev.unreadChatCount,
+              speechBubbles: nextSpeechBubbles,
+              peerPresence: isFromPeer
+                ? {
+                    ...prev.peerPresence,
+                    name: message.senderName || prev.peerPresence.name,
+                    lastSeenAt: now,
+                  }
+                : prev.peerPresence,
+              updatedAt: now,
+            };
+          });
+        },
+        onPeerBroadcast: (payload) => {
+          set((prev) => {
+            const activeRole = getActivePersonaRole(prev);
+            if (payload.role === activeRole) return prev;
+            const now = Date.now();
+            const hasNewEmote =
+              Boolean(payload.emote) &&
+              typeof payload.emoteNonce === 'number' &&
+              payload.emoteNonce !== prev.peerPresence.emoteNonce;
+            const nextEmote = hasNewEmote ? (payload.emote ?? null) : prev.peerPresence.emote;
+            const nextEmoteNonce = hasNewEmote
+              ? (payload.emoteNonce as number)
+              : prev.peerPresence.emoteNonce;
+
+            return {
+              peerPresence: {
+                role: payload.role,
+                name:
+                  payload.name || (payload.role === 'partner' ? prev.partnerName : 'Cloud-Pup'),
+                online: true,
+                sceneLocation: payload.sceneLocation,
+                islandId: payload.islandId,
+                position: payload.position,
+                emote: nextEmote,
+                emoteNonce: nextEmoteNonce,
+                lastSeenAt: now,
+              },
+              speechBubbles:
+                hasNewEmote && payload.emote
+                  ? {
+                      ...prev.speechBubbles,
+                      [payload.role]: {
+                        text: EMOTE_BUBBLE_TEXT[payload.emote],
+                        emote: payload.emote,
+                        expiresAt: now + 3500,
+                        nonce: ++speechBubbleSeq,
+                      },
+                    }
+                  : prev.speechBubbles,
+            };
+          });
+        },
+        onPresenceSync: (members) => {
+          set((prev) => {
+            const activeRole = getActivePersonaRole(prev);
+            const peer = members.find((m) => m.role !== activeRole);
+            if (!peer) {
+              return {
+                peerPresence: {
+                  ...prev.peerPresence,
+                  online: false,
+                },
+              };
+            }
+            return {
+              peerPresence: {
+                ...prev.peerPresence,
+                role: peer.role,
+                name: peer.name || (peer.role === 'partner' ? prev.partnerName : 'Cloud-Pup'),
+                online: true,
+                sceneLocation: peer.sceneLocation,
+                islandId: peer.islandId,
+                position: peer.position,
+                lastSeenAt: Date.now(),
+              },
+            };
+          });
+        },
         onConnectionChange: (connected) => {
           set({ realtimeConnected: connected });
+          if (connected) {
+            const currentState = get();
+            const localRole = getActivePersonaRole(currentState);
+            void adapter.trackPresence({
+              role: localRole,
+              name: localRole === 'partner' ? currentState.partnerName : 'Cloud-Pup',
+              sceneLocation: currentState.sceneLocation,
+              islandId: currentState.activeIslandId,
+              position: currentState.avatarTarget,
+            });
+          }
         },
       });
 
@@ -690,6 +970,14 @@ export const useGameStore = create<GameStore>((set, get) => {
     ambientEnabled: initialAudioPrefs.ambientEnabled,
     musicVolume: initialAudioPrefs.musicVolume,
     ambientVolume: initialAudioPrefs.ambientVolume,
+
+    chatOpen: false,
+    unreadChatCount: 0,
+    localPersonaRole: 'player',
+    peerPresence: createDefaultPeerPresence('partner', initial.partnerName),
+    speechBubbles: { player: null, partner: null },
+    localEmote: null,
+    localEmoteNonce: 0,
 
     hydrated: false,
     activeTab: 'explore',
@@ -746,6 +1034,11 @@ export const useGameStore = create<GameStore>((set, get) => {
               userEmail: null,
               roomId: null,
               userRole: 'player',
+              localPersonaRole: 'player',
+              chatOpen: false,
+              unreadChatCount: 0,
+              peerPresence: createDefaultPeerPresence('partner', get().partnerName),
+              speechBubbles: { player: null, partner: null },
               realtimeConnected: false,
               hydrated: true,
             });
@@ -805,9 +1098,13 @@ export const useGameStore = create<GameStore>((set, get) => {
         set((prev) => ({
           ...prev,
           ...migrated,
+          peerPresence:
+            prev.peerPresence.role === 'partner'
+              ? { ...prev.peerPresence, name: migrated.partnerName }
+              : prev.peerPresence,
           hydrated: true,
         }));
-        if (loaded.version !== 3) {
+        if (loaded.version !== 4) {
           persistLocal(get());
         }
       } else {
@@ -881,10 +1178,15 @@ export const useGameStore = create<GameStore>((set, get) => {
           userEmail: null,
           roomId: null,
           userRole: 'player',
+          localPersonaRole: 'player',
           realtimeConnected: false,
           settingsOpen: false,
           islandPickerOpen: false,
           mailboxOpen: false,
+          chatOpen: false,
+          unreadChatCount: 0,
+          peerPresence: createDefaultPeerPresence('partner', get().partnerName),
+          speechBubbles: { player: null, partner: null },
           decorateMode: false,
           selectedCottageSlot: null,
           toast: pushToast('Signed out cleanly.'),
@@ -905,6 +1207,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         settingsOpen: false,
         islandPickerOpen: false,
         mailboxOpen: false,
+        chatOpen: false,
       });
     },
 
@@ -914,6 +1217,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         islandPickerOpen: false,
         settingsOpen: false,
         mailboxOpen: false,
+        ...(tab !== 'explore' ? { chatOpen: false } : {}),
       }),
 
     setSettingsOpen: (open) =>
@@ -921,6 +1225,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         settingsOpen: open,
         islandPickerOpen: false,
         mailboxOpen: false,
+        ...(open ? { chatOpen: false } : {}),
       }),
 
     setIslandPickerOpen: (open) =>
@@ -928,9 +1233,10 @@ export const useGameStore = create<GameStore>((set, get) => {
         islandPickerOpen: open,
         settingsOpen: false,
         mailboxOpen: false,
+        ...(open ? { chatOpen: false } : {}),
       }),
 
-    setAvatarTarget: (target) =>
+    setAvatarTarget: (target) => {
       set((prev) => ({
         avatarTarget: target,
         walkMarker: {
@@ -938,7 +1244,9 @@ export const useGameStore = create<GameStore>((set, get) => {
           z: target[2],
           nonce: (prev.walkMarker?.nonce ?? 0) + 1,
         },
-      })),
+      }));
+      publishLocalHangout({ position: target }, true);
+    },
 
     togglePartnerMode: () => {
       const state = get();
@@ -965,9 +1273,20 @@ export const useGameStore = create<GameStore>((set, get) => {
     setPartnerName: (name) => {
       const state = get();
       const trimmed = name.trim().slice(0, 18) || 'Mochi';
-      const rollback = { partnerName: state.partnerName, updatedAt: state.updatedAt };
+      const rollback = {
+        partnerName: state.partnerName,
+        peerPresence: state.peerPresence,
+        updatedAt: state.updatedAt,
+      };
 
-      set({ partnerName: trimmed, updatedAt: Date.now() });
+      set({
+        partnerName: trimmed,
+        peerPresence:
+          state.peerPresence.role === 'partner'
+            ? { ...state.peerPresence, name: trimmed }
+            : state.peerPresence,
+        updatedAt: Date.now(),
+      });
 
       syncPlayerPatchWithRollback(
         { partnerName: trimmed },
@@ -1516,6 +1835,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         toast: pushToast(`Flew to ${ISLANDS.find((i) => i.id === islandId)?.name ?? islandId}!`),
       });
 
+      publishLocalHangout({ islandId, position: [0, 0, 1.35] }, true);
+
       syncPlayerPatchWithRollback(
         { activeIslandId: islandId },
         rollback,
@@ -1564,6 +1885,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         toast: pushToast(`Unlocked ${island.name}!`),
       });
 
+      publishLocalHangout({ islandId, position: [0, 0, 1.35] }, true);
+
       syncPlayerPatchWithRollback(
         {
           stars: nextStars,
@@ -1600,11 +1923,16 @@ export const useGameStore = create<GameStore>((set, get) => {
         return false;
       }
 
-      const rollback = {
+      const isPartner = getActivePersonaRole(state) === 'partner';
+      const currentEquipped = isPartner ? state.partnerEquippedOutfit : state.equippedOutfit;
+
+      const rollback: Partial<GameStore> = {
         stars: state.stars,
         pearls: state.pearls,
         unlockedOutfitIds: state.unlockedOutfitIds,
-        equippedOutfit: state.equippedOutfit,
+        ...(isPartner
+          ? { partnerEquippedOutfit: state.partnerEquippedOutfit }
+          : { equippedOutfit: state.equippedOutfit }),
         updatedAt: state.updatedAt,
       };
 
@@ -1612,7 +1940,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const nextPearls = state.pearls - pearlCost;
       const nextUnlocked = [...state.unlockedOutfitIds, pieceId];
       const nextEquipped: EquippedOutfit = {
-        ...state.equippedOutfit,
+        ...currentEquipped,
         [piece.slot]: piece.id,
       };
 
@@ -1620,7 +1948,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         stars: nextStars,
         pearls: nextPearls,
         unlockedOutfitIds: nextUnlocked,
-        equippedOutfit: nextEquipped,
+        ...(isPartner
+          ? { partnerEquippedOutfit: nextEquipped }
+          : { equippedOutfit: nextEquipped }),
         celebrateNonce: state.celebrateNonce + 1,
         confettiNonce: state.confettiNonce + 1,
         updatedAt: Date.now(),
@@ -1632,7 +1962,9 @@ export const useGameStore = create<GameStore>((set, get) => {
           stars: nextStars,
           pearls: nextPearls,
           unlockedOutfitIds: nextUnlocked,
-          equippedOutfit: nextEquipped,
+          ...(isPartner
+            ? { partnerEquippedOutfit: nextEquipped }
+            : { equippedOutfit: nextEquipped }),
         },
         rollback,
         `Could not unlock ${piece.name} — Pearls restored.`
@@ -1644,25 +1976,32 @@ export const useGameStore = create<GameStore>((set, get) => {
       const state = get();
       const piece = OUTFIT_CATALOG.find((p) => p.id === pieceId);
       if (!piece || !state.unlockedOutfitIds.includes(pieceId)) return;
-      const isEquipped = state.equippedOutfit[piece.slot] === pieceId;
 
-      const rollback = {
-        equippedOutfit: state.equippedOutfit,
+      const isPartner = getActivePersonaRole(state) === 'partner';
+      const currentEquipped = isPartner ? state.partnerEquippedOutfit : state.equippedOutfit;
+      const isEquipped = currentEquipped[piece.slot] === pieceId;
+
+      const rollback: Partial<GameStore> = {
+        ...(isPartner
+          ? { partnerEquippedOutfit: state.partnerEquippedOutfit }
+          : { equippedOutfit: state.equippedOutfit }),
         updatedAt: state.updatedAt,
       };
       const nextEquipped: EquippedOutfit = {
-        ...state.equippedOutfit,
+        ...currentEquipped,
         [piece.slot]: isEquipped ? null : pieceId,
       };
 
       set({
-        equippedOutfit: nextEquipped,
+        ...(isPartner
+          ? { partnerEquippedOutfit: nextEquipped }
+          : { equippedOutfit: nextEquipped }),
         celebrateNonce: isEquipped ? state.celebrateNonce : state.celebrateNonce + 1,
         updatedAt: Date.now(),
       });
 
       syncPlayerPatchWithRollback(
-        { equippedOutfit: nextEquipped },
+        isPartner ? { partnerEquippedOutfit: nextEquipped } : { equippedOutfit: nextEquipped },
         rollback,
         'Could not save outfit change — restored previous look.'
       );
@@ -1673,7 +2012,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       const setMeta = OUTFIT_SETS.find((s) => s.id === setId);
       if (!setMeta) return;
 
-      const nextEquipped: EquippedOutfit = { ...state.equippedOutfit };
+      const isPartner = getActivePersonaRole(state) === 'partner';
+      const currentEquipped = isPartner ? state.partnerEquippedOutfit : state.equippedOutfit;
+      const nextEquipped: EquippedOutfit = { ...currentEquipped };
       let equippedCount = 0;
 
       for (const slot of OUTFIT_SLOTS) {
@@ -1686,20 +2027,24 @@ export const useGameStore = create<GameStore>((set, get) => {
 
       if (equippedCount === 0) return;
 
-      const rollback = {
-        equippedOutfit: state.equippedOutfit,
+      const rollback: Partial<GameStore> = {
+        ...(isPartner
+          ? { partnerEquippedOutfit: state.partnerEquippedOutfit }
+          : { equippedOutfit: state.equippedOutfit }),
         updatedAt: state.updatedAt,
       };
 
       set({
-        equippedOutfit: nextEquipped,
+        ...(isPartner
+          ? { partnerEquippedOutfit: nextEquipped }
+          : { equippedOutfit: nextEquipped }),
         celebrateNonce: state.celebrateNonce + 1,
         updatedAt: Date.now(),
         toast: pushToast(`Wearing ${setMeta.name}!`),
       });
 
       syncPlayerPatchWithRollback(
-        { equippedOutfit: nextEquipped },
+        isPartner ? { partnerEquippedOutfit: nextEquipped } : { equippedOutfit: nextEquipped },
         rollback,
         `Could not save ${setMeta.name} — restored previous look.`
       );
@@ -1789,7 +2134,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       };
     },
 
-    enterCottage: () =>
+    enterCottage: () => {
       set({
         sceneLocation: 'cottage',
         activeTab: 'explore',
@@ -1798,16 +2143,20 @@ export const useGameStore = create<GameStore>((set, get) => {
         settingsOpen: false,
         islandPickerOpen: false,
         mailboxOpen: false,
-      }),
+      });
+      publishLocalHangout({ sceneLocation: 'cottage', position: [0, 0, 1.35] }, true);
+    },
 
-    exitCottage: () =>
+    exitCottage: () => {
       set({
         sceneLocation: 'island',
         decorateMode: false,
         selectedCottageSlot: null,
         avatarTarget: [-0.9, 0, -0.35],
         walkMarker: null,
-      }),
+      });
+      publishLocalHangout({ sceneLocation: 'island', position: [-0.9, 0, -0.35] }, true);
+    },
 
     setDecorateMode: (on) =>
       set((prev) => ({
@@ -1819,6 +2168,7 @@ export const useGameStore = create<GameStore>((set, get) => {
               settingsOpen: false,
               islandPickerOpen: false,
               mailboxOpen: false,
+              chatOpen: false,
             }
           : {}),
       })),
@@ -2030,6 +2380,7 @@ export const useGameStore = create<GameStore>((set, get) => {
           ? {
               settingsOpen: false,
               islandPickerOpen: false,
+              chatOpen: false,
             }
           : {}),
       }),
@@ -2165,6 +2516,103 @@ export const useGameStore = create<GameStore>((set, get) => {
       );
     },
 
+    setLocalPersonaRole: (role) => {
+      const state = get();
+      if (state.syncMode === 'supabase') return;
+      const peerRole: RoomRole = role === 'partner' ? 'player' : 'partner';
+      set({
+        localPersonaRole: role,
+        peerPresence: {
+          ...state.peerPresence,
+          role: peerRole,
+          name: peerRole === 'partner' ? state.partnerName : 'Cloud-Pup',
+        },
+        toast: pushToast(
+          role === 'partner'
+            ? `Playing as ${state.partnerName} the Bear 🐻`
+            : 'Playing as Cloud-Pup 🐶'
+        ),
+      });
+    },
+
+    setChatOpen: (open) =>
+      set((prev) => ({
+        chatOpen: open,
+        ...(open
+          ? {
+              unreadChatCount: 0,
+              activeTab: 'explore' as TabId,
+              settingsOpen: false,
+              islandPickerOpen: false,
+              mailboxOpen: false,
+              decorateMode: false,
+            }
+          : { unreadChatCount: prev.unreadChatCount }),
+      })),
+
+    sendChatMessage: (text) => {
+      const clean = text.trim().slice(0, 160);
+      if (!clean) return;
+
+      const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const senderName = activeRole === 'partner' ? state.partnerName : 'Cloud-Pup';
+      const now = Date.now();
+      const msg: ChatMessage = {
+        id: createQuestId(),
+        senderRole: activeRole,
+        senderName,
+        text: clean,
+        emote: null,
+        createdAt: now,
+      };
+
+      set((prev) => ({
+        chatMessages: [...prev.chatMessages, msg].slice(-80),
+        speechBubbles: {
+          ...prev.speechBubbles,
+          [activeRole]: {
+            text: clean,
+            emote: null,
+            expiresAt: now + 6500,
+            nonce: ++speechBubbleSeq,
+          },
+        },
+        updatedAt: now,
+      }));
+
+      const cloud = getCloudContext(get());
+      if (!cloud) {
+        persistLocal(get());
+        return;
+      }
+
+      void cloud.adapter.insertChatMessage(cloud.roomId, msg).catch(() => undefined);
+    },
+
+    sendEmote: (emote) => {
+      const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const nextNonce = state.localEmoteNonce + 1;
+      const now = Date.now();
+
+      set((prev) => ({
+        localEmote: emote,
+        localEmoteNonce: nextNonce,
+        speechBubbles: {
+          ...prev.speechBubbles,
+          [activeRole]: {
+            text: EMOTE_BUBBLE_TEXT[emote],
+            emote,
+            expiresAt: now + 3500,
+            nonce: ++speechBubbleSeq,
+          },
+        },
+      }));
+
+      publishLocalHangout({ emote, emoteNonce: nextNonce }, false);
+    },
+
     dismissToast: () => set({ toast: null }),
 
     resetAllProgress: async () => {
@@ -2184,6 +2632,12 @@ export const useGameStore = create<GameStore>((set, get) => {
         settingsOpen: false,
         islandPickerOpen: false,
         mailboxOpen: false,
+        chatOpen: false,
+        unreadChatCount: 0,
+        localPersonaRole: 'player',
+        peerPresence: createDefaultPeerPresence('partner', fresh.partnerName),
+        speechBubbles: { player: null, partner: null },
+        localEmote: null,
         sceneLocation: 'island',
         decorateMode: false,
         selectedCottageSlot: null,
