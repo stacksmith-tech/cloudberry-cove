@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { getVisibleQuests, useGameStore } from '../store/useGameStore';
-import type { QuestCategory } from '../types/game';
+import type { QuestAssignee, QuestCategory } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 
 const CATEGORIES: QuestCategory[] = [
@@ -78,11 +78,19 @@ type ComposerMode = 'list' | 'day' | 'one';
 export function QuestsSheet() {
   const quests = useGameStore((s) => s.quests);
   const partnerMode = useGameStore((s) => s.partnerMode);
+  const partnerName = useGameStore((s) => s.partnerName);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const completeQuest = useGameStore((s) => s.completeQuest);
   const addQuest = useGameStore((s) => s.addQuest);
   const addQuests = useGameStore((s) => s.addQuests);
   const restorePassedQuests = useGameStore((s) => s.restorePassedQuests);
+
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const otherRole = activeRole === 'partner' ? 'player' : 'partner';
+  const otherLabel = otherRole === 'partner' ? `🐻 ${partnerName}` : '🐶 Cloud-Pup';
 
   const [mode, setMode] = useState<ComposerMode>('list');
   const [dayText, setDayText] = useState('');
@@ -91,10 +99,11 @@ export function QuestsSheet() {
   const [oneTitle, setOneTitle] = useState('');
   const [oneCategory, setOneCategory] = useState<QuestCategory>('Self-Care');
   const [oneCoop, setOneCoop] = useState(false);
+  const [oneAssignee, setOneAssignee] = useState<QuestAssignee>(activeRole);
 
   const [showCompleted, setShowCompleted] = useState(false);
 
-  const visible = getVisibleQuests(quests, partnerMode);
+  const visible = getVisibleQuests(quests, partnerMode, activeRole);
   const pending = visible.filter((q) => !q.completed);
   const done = visible.filter((q) => q.completed);
 
@@ -147,7 +156,7 @@ export function QuestsSheet() {
     const clean = oneTitle.trim();
     if (!clean) return;
 
-    addQuest(clean.slice(0, 80), oneCategory, partnerMode && oneCoop);
+    addQuest(clean.slice(0, 80), oneCategory, partnerMode && oneCoop, oneAssignee);
     playCozyChime(soundEnabled);
     setOneTitle('');
     setOneCoop(false);
@@ -316,6 +325,33 @@ export function QuestsSheet() {
             )}
           </div>
 
+          {/* Two-Way Recipient Selector: For Me / Give to Other / Both */}
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="mr-0.5 text-[10px] font-extrabold text-[#9A8493] uppercase">
+              For:
+            </span>
+            {(
+              [
+                { id: activeRole as QuestAssignee, label: 'Me' },
+                { id: otherRole as QuestAssignee, label: otherLabel },
+                { id: 'both' as QuestAssignee, label: 'Both' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setOneAssignee(opt.id)}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition active:scale-95 ${
+                  oneAssignee === opt.id
+                    ? 'bg-[#8ECBF8] text-white shadow-2xs'
+                    : 'bg-[#EEF7FF] text-[#4C7EA6] hover:bg-[#E1F1FF]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <button
             type="submit"
             disabled={!oneTitle.trim()}
@@ -326,7 +362,9 @@ export function QuestsSheet() {
             }`}
           >
             <Plus className="h-3.5 w-3.5 stroke-[2.6]" />
-            <span>Add quest</span>
+            <span>
+              {oneAssignee === otherRole ? `Give quest to ${otherLabel}` : 'Add quest'}
+            </span>
           </button>
         </form>
       )}
@@ -378,6 +416,11 @@ export function QuestsSheet() {
                     >
                       {quest.category}
                     </span>
+                    {quest.createdBy && quest.createdBy !== activeRole && (
+                      <span className="rounded-full bg-[#EEF7FF] px-2 py-0.5 text-[10px] font-bold text-[#3D729E]">
+                        From {quest.createdBy === 'partner' ? `🐻 ${partnerName}` : '🐶 Cloud-Pup'}
+                      </span>
+                    )}
                     {quest.partnerOnly && (
                       <span className="inline-flex items-center gap-0.5 rounded-full bg-[#EEF7FF] px-1.5 py-0.5 text-[9px] font-bold text-[#4C7EA6]">
                         <Users className="h-2.5 w-2.5" />

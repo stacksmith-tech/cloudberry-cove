@@ -47,6 +47,7 @@ import type {
   PersistedGameState,
   PlacedFurniture,
   Quest,
+  QuestAssignee,
   QuestCategory,
   QuestUpdatePatch,
   RewardToast,
@@ -123,7 +124,12 @@ export interface GameStore extends PersistedGameState {
   // Quests & Partner Manager actions
   completeQuest: (questId: string) => void;
   passQuest: (questId: string) => void;
-  addQuest: (title: string, category: QuestCategory, partnerOnly?: boolean) => void;
+  addQuest: (
+    title: string,
+    category: QuestCategory,
+    partnerOnly?: boolean,
+    assignedTo?: QuestAssignee
+  ) => void;
   addQuests: (items: NewQuestInput[]) => void;
   addPartnerQuest: (input: PartnerQuestInput) => void;
   editQuest: (questId: string, patch: QuestUpdatePatch) => void;
@@ -574,12 +580,26 @@ function clampReward(value: number, max = 500): number {
   return Math.max(0, Math.min(max, Math.round(value)));
 }
 
-export function getVisibleQuests(quests: Quest[], partnerMode: boolean): Quest[] {
-  return quests.filter((q) => (partnerMode ? true : !q.partnerOnly));
+export function getVisibleQuests(
+  quests: Quest[],
+  partnerMode: boolean,
+  activeRole?: RoomRole
+): Quest[] {
+  return quests.filter((q) => {
+    if (!partnerMode && q.partnerOnly) return false;
+    if (activeRole && q.assignedTo && q.assignedTo !== 'both' && q.assignedTo !== activeRole) {
+      return false;
+    }
+    return true;
+  });
 }
 
-export function getActiveQuest(quests: Quest[], partnerMode: boolean): Quest | null {
-  const visible = getVisibleQuests(quests, partnerMode);
+export function getActiveQuest(
+  quests: Quest[],
+  partnerMode: boolean,
+  activeRole?: RoomRole
+): Quest | null {
+  const visible = getVisibleQuests(quests, partnerMode, activeRole);
   const pending = visible.find((q) => !q.completed && !q.passed);
   if (pending) return pending;
   const passedOnly = visible.find((q) => !q.completed);
@@ -1524,11 +1544,13 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    addQuest: (title, category, partnerOnly = false) => {
+    addQuest: (title, category, partnerOnly = false, assignedTo) => {
       const clean = title.trim();
       if (!clean) return;
 
       const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const targetAssignee: QuestAssignee = assignedTo ?? (partnerOnly ? 'both' : activeRole);
       const rollback = { quests: state.quests, updatedAt: state.updatedAt };
       const now = Date.now();
       const newQuest: Quest = {
@@ -1542,15 +1564,23 @@ export const useGameStore = create<GameStore>((set, get) => {
         completed: false,
         passed: false,
         partnerOnly,
-        createdBy: state.syncMode === 'supabase' ? state.userRole : 'player',
+        createdBy: activeRole,
+        assignedTo: targetAssignee,
         completedAt: null,
         createdAt: now,
       };
 
+      const toastMsg =
+        targetAssignee !== 'both' && targetAssignee !== activeRole
+          ? targetAssignee === 'partner'
+            ? `Quest given to 🐻 ${state.partnerName}!`
+            : 'Quest given to 🐶 Cloud-Pup!'
+          : 'New cozy quest added!';
+
       set((prev) => ({
         quests: [newQuest, ...prev.quests],
         updatedAt: now,
-        toast: pushToast('New cozy quest added!'),
+        toast: pushToast(toastMsg),
       }));
 
       const cloud = getCloudContext(get());
@@ -1574,6 +1604,7 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     addQuests: (items) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const rollback = { quests: state.quests, updatedAt: state.updatedAt };
       const now = Date.now();
       const created: Quest[] = [];
@@ -1603,7 +1634,8 @@ export const useGameStore = create<GameStore>((set, get) => {
           completed: false,
           passed: false,
           partnerOnly,
-          createdBy: state.syncMode === 'supabase' ? state.userRole : 'player',
+          createdBy: activeRole,
+          assignedTo: item.assignedTo ?? (partnerOnly ? 'both' : activeRole),
           completedAt: null,
           createdAt: now + idx,
         });
@@ -1649,6 +1681,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (!cleanTitle) return;
 
       const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const otherRole: RoomRole = activeRole === 'partner' ? 'player' : 'partner';
+      const targetAssignee: QuestAssignee = input.assignedTo ?? otherRole;
       const rollback = { quests: state.quests, updatedAt: state.updatedAt };
       const now = Date.now();
       const newQuest: Quest = {
@@ -1662,15 +1697,27 @@ export const useGameStore = create<GameStore>((set, get) => {
         completed: false,
         passed: false,
         partnerOnly: false,
-        createdBy: state.syncMode === 'supabase' ? state.userRole : 'partner',
+        createdBy: activeRole,
+        assignedTo: targetAssignee,
         completedAt: null,
         createdAt: now,
       };
 
+      const recipientLabel =
+        targetAssignee === 'partner'
+          ? `🐻 ${state.partnerName}`
+          : targetAssignee === 'player'
+            ? '🐶 Cloud-Pup'
+            : 'both of you';
+
       set((prev) => ({
         quests: [newQuest, ...prev.quests],
         updatedAt: now,
-        toast: pushToast('Quest sent to Cloudberry Cove!', newQuest.starReward, newQuest.pearlReward),
+        toast: pushToast(
+          `Quest sent to ${recipientLabel}!`,
+          newQuest.starReward,
+          newQuest.pearlReward
+        ),
       }));
 
       const cloud = getCloudContext(get());

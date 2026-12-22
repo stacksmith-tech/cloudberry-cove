@@ -16,6 +16,7 @@ import type {
   PersistedGameState,
   PlacedFurniture,
   Quest,
+  QuestAssignee,
   QuestCategory,
   QuestPace,
   QuestPriority,
@@ -87,6 +88,7 @@ interface QuestRow {
   passed: boolean;
   partner_only?: boolean | null;
   created_by: string | null;
+  assigned_to?: string | null;
   completed_at: string | null;
   created_at: string;
 }
@@ -432,6 +434,13 @@ function toRole(raw: unknown): RoomRole {
   return 'player';
 }
 
+function toAssignee(raw: unknown): QuestAssignee {
+  if (raw === 'player' || raw === 'partner' || raw === 'both') {
+    return raw;
+  }
+  return 'both';
+}
+
 function mapSession(session: Session | null): AuthSessionInfo | null {
   if (!session?.user) return null;
   return {
@@ -453,6 +462,7 @@ export function mapQuestRow(row: QuestRow): Quest {
     passed: Boolean(row.passed),
     partnerOnly: Boolean(row.partner_only),
     createdBy: toRole(row.created_by),
+    assignedTo: toAssignee(row.assigned_to),
     completedAt: row.completed_at ? toTimestamp(row.completed_at, Date.now()) : null,
     createdAt: toTimestamp(row.created_at, Date.now()),
   };
@@ -563,6 +573,13 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   private supportsPhase4Columns = true;
   private supportsPhase6PartnerOutfit = true;
   private supportsRoomMessagesTable = true;
+  private supportsQuestAssignee = true;
+
+  private getQuestSelectCols(): string {
+    return this.supportsQuestAssignee
+      ? 'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, assigned_to, completed_at, created_at'
+      : 'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at';
+  }
 
   constructor(url: string, anonKey: string) {
     this.client = createClient(url, anonKey, {
@@ -677,14 +694,27 @@ export class SupabaseAdapter implements CloudSyncAdapter {
         .maybeSingle<PlayerStateRow>(),
       this.client
         .from('quests')
-        .select(
-          'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
-        )
+        .select(this.getQuestSelectCols())
         .eq('room_id', roomId)
         .order('created_at', { ascending: false })
         .limit(200),
       messagesPromise,
     ]);
+
+    let finalQuestsRes = questsRes;
+    if (
+      finalQuestsRes.error &&
+      this.supportsQuestAssignee &&
+      isMissingColumnError(finalQuestsRes.error, ['assigned_to'])
+    ) {
+      this.supportsQuestAssignee = false;
+      finalQuestsRes = await this.client
+        .from('quests')
+        .select(this.getQuestSelectCols())
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: false })
+        .limit(200);
+    }
 
     let playerStateRes = initialPlayerStateRes;
     if (
@@ -718,8 +748,8 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     if (playerStateRes.error) {
       throw new Error(playerStateRes.error.message);
     }
-    if (questsRes.error) {
-      throw new Error(questsRes.error.message);
+    if (finalQuestsRes.error) {
+      throw new Error(finalQuestsRes.error.message);
     }
 
     let chatMessages: ChatMessage[] = [];
@@ -736,7 +766,7 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     }
 
     const playerState = playerStateRes.data ? mapPlayerStateRow(playerStateRes.data) : null;
-    const quests = ((questsRes.data ?? []) as QuestRow[]).map(mapQuestRow);
+    const quests = ((finalQuestsRes.data ?? []) as unknown as QuestRow[]).map(mapQuestRow);
 
     return { playerState, quests, chatMessages };
   }
@@ -1037,39 +1067,7 @@ export class SupabaseAdapter implements CloudSyncAdapter {
 
   // Granular quest mutations
   async insertQuest(roomId: string, quest: Quest): Promise<Quest> {
-    const { data, error } = await this.client
-      .from('quests')
-      .insert({
-        id: quest.id,
-        room_id: roomId,
-        title: quest.title,
-        category: quest.category,
-        priority: quest.priority ?? 'normal',
-        pace: quest.pace ?? 'today',
-        star_reward: quest.starReward,
-        pearl_reward: quest.pearlReward,
-        completed: quest.completed,
-        passed: quest.passed,
-        partner_only: Boolean(quest.partnerOnly),
-        created_by: quest.createdBy ?? 'player',
-        completed_at: quest.completedAt ? new Date(quest.completedAt).toISOString() : null,
-        created_at: new Date(quest.createdAt).toISOString(),
-      })
-      .select(
-        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
-      )
-      .single<QuestRow>();
-
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    return mapQuestRow(data);
-  }
-
-  async insertQuests(roomId: string, quests: Quest[]): Promise<Quest[]> {
-    if (quests.length === 0) return [];
-    const rows = quests.map((quest) => ({
+    const buildRow = (includeAssignee: boolean) => ({
       id: quest.id,
       room_id: roomId,
       title: quest.title,
@@ -1082,22 +1080,80 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       passed: quest.passed,
       partner_only: Boolean(quest.partnerOnly),
       created_by: quest.createdBy ?? 'player',
+      ...(includeAssignee ? { assigned_to: quest.assignedTo ?? 'both' } : {}),
       completed_at: quest.completedAt ? new Date(quest.completedAt).toISOString() : null,
       created_at: new Date(quest.createdAt).toISOString(),
-    }));
+    });
 
-    const { data, error } = await this.client
+    let res = await this.client
       .from('quests')
-      .insert(rows)
-      .select(
-        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
-      );
+      .insert(buildRow(this.supportsQuestAssignee))
+      .select(this.getQuestSelectCols())
+      .single<QuestRow>();
 
-    if (error) {
-      throw new Error(error.message);
+    if (
+      res.error &&
+      this.supportsQuestAssignee &&
+      isMissingColumnError(res.error, ['assigned_to'])
+    ) {
+      this.supportsQuestAssignee = false;
+      res = await this.client
+        .from('quests')
+        .insert(buildRow(false))
+        .select(this.getQuestSelectCols())
+        .single<QuestRow>();
     }
 
-    return ((data ?? []) as QuestRow[]).map(mapQuestRow);
+    if (res.error) {
+      throw new Error(res.error.message);
+    }
+
+    return mapQuestRow(res.data);
+  }
+
+  async insertQuests(roomId: string, quests: Quest[]): Promise<Quest[]> {
+    if (quests.length === 0) return [];
+    const buildRows = (includeAssignee: boolean) =>
+      quests.map((quest) => ({
+        id: quest.id,
+        room_id: roomId,
+        title: quest.title,
+        category: quest.category,
+        priority: quest.priority ?? 'normal',
+        pace: quest.pace ?? 'today',
+        star_reward: quest.starReward,
+        pearl_reward: quest.pearlReward,
+        completed: quest.completed,
+        passed: quest.passed,
+        partner_only: Boolean(quest.partnerOnly),
+        created_by: quest.createdBy ?? 'player',
+        ...(includeAssignee ? { assigned_to: quest.assignedTo ?? 'both' } : {}),
+        completed_at: quest.completedAt ? new Date(quest.completedAt).toISOString() : null,
+        created_at: new Date(quest.createdAt).toISOString(),
+      }));
+
+    let res = await this.client
+      .from('quests')
+      .insert(buildRows(this.supportsQuestAssignee))
+      .select(this.getQuestSelectCols());
+
+    if (
+      res.error &&
+      this.supportsQuestAssignee &&
+      isMissingColumnError(res.error, ['assigned_to'])
+    ) {
+      this.supportsQuestAssignee = false;
+      res = await this.client
+        .from('quests')
+        .insert(buildRows(false))
+        .select(this.getQuestSelectCols());
+    }
+
+    if (res.error) {
+      throw new Error(res.error.message);
+    }
+
+    return ((res.data ?? []) as unknown as QuestRow[]).map(mapQuestRow);
   }
 
   async updateQuest(
@@ -1105,37 +1161,55 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     questId: string,
     patch: QuestUpdatePatch & { completed?: boolean; completedAt?: number | null }
   ): Promise<Quest> {
-    const dbPatch: Record<string, unknown> = {
-      updated_at: new Date().toISOString(),
+    const buildPatch = (includeAssignee: boolean) => {
+      const dbPatch: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.title !== undefined) dbPatch.title = patch.title;
+      if (patch.category !== undefined) dbPatch.category = patch.category;
+      if (patch.priority !== undefined) dbPatch.priority = patch.priority;
+      if (patch.pace !== undefined) dbPatch.pace = patch.pace;
+      if (patch.starReward !== undefined) dbPatch.star_reward = patch.starReward;
+      if (patch.pearlReward !== undefined) dbPatch.pearl_reward = patch.pearlReward;
+      if (patch.passed !== undefined) dbPatch.passed = patch.passed;
+      if (includeAssignee && patch.assignedTo !== undefined) {
+        dbPatch.assigned_to = patch.assignedTo;
+      }
+      if (patch.completed !== undefined) dbPatch.completed = patch.completed;
+      if (patch.completedAt !== undefined) {
+        dbPatch.completed_at = patch.completedAt ? new Date(patch.completedAt).toISOString() : null;
+      }
+      return dbPatch;
     };
 
-    if (patch.title !== undefined) dbPatch.title = patch.title;
-    if (patch.category !== undefined) dbPatch.category = patch.category;
-    if (patch.priority !== undefined) dbPatch.priority = patch.priority;
-    if (patch.pace !== undefined) dbPatch.pace = patch.pace;
-    if (patch.starReward !== undefined) dbPatch.star_reward = patch.starReward;
-    if (patch.pearlReward !== undefined) dbPatch.pearl_reward = patch.pearlReward;
-    if (patch.passed !== undefined) dbPatch.passed = patch.passed;
-    if (patch.completed !== undefined) dbPatch.completed = patch.completed;
-    if (patch.completedAt !== undefined) {
-      dbPatch.completed_at = patch.completedAt ? new Date(patch.completedAt).toISOString() : null;
-    }
-
-    const { data, error } = await this.client
+    let res = await this.client
       .from('quests')
-      .update(dbPatch)
+      .update(buildPatch(this.supportsQuestAssignee))
       .eq('id', questId)
       .eq('room_id', roomId)
-      .select(
-        'id, room_id, title, category, priority, pace, star_reward, pearl_reward, completed, passed, partner_only, created_by, completed_at, created_at'
-      )
+      .select(this.getQuestSelectCols())
       .single<QuestRow>();
 
-    if (error) {
-      throw new Error(error.message);
+    if (
+      res.error &&
+      this.supportsQuestAssignee &&
+      isMissingColumnError(res.error, ['assigned_to'])
+    ) {
+      this.supportsQuestAssignee = false;
+      res = await this.client
+        .from('quests')
+        .update(buildPatch(false))
+        .eq('id', questId)
+        .eq('room_id', roomId)
+        .select(this.getQuestSelectCols())
+        .single<QuestRow>();
     }
 
-    return mapQuestRow(data);
+    if (res.error) {
+      throw new Error(res.error.message);
+    }
+
+    return mapQuestRow(res.data);
   }
 
   async deleteQuest(roomId: string, questId: string): Promise<void> {

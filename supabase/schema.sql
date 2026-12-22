@@ -68,10 +68,14 @@ create table if not exists public.quests (
   passed boolean not null default false,
   partner_only boolean not null default false,
   created_by text not null default 'player' check (created_by in ('player', 'partner')),
+  assigned_to text not null default 'both' check (assigned_to in ('player', 'partner', 'both')),
   completed_at timestamptz null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.quests
+  add column if not exists assigned_to text not null default 'both' check (assigned_to in ('player', 'partner', 'both'));
 
 create index if not exists idx_quests_room_completed_created
   on public.quests (room_id, completed, created_at desc);

@@ -29,13 +29,18 @@ const PACE_STYLES: Record<string, { style: string; label: string }> = {
 export function ActiveQuestCard() {
   const quests = useGameStore((s) => s.quests);
   const partnerMode = useGameStore((s) => s.partnerMode);
+  const partnerName = useGameStore((s) => s.partnerName);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const dailyCycleProgress = useGameStore((s) => s.dailyCycleProgress);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const completeQuest = useGameStore((s) => s.completeQuest);
   const passQuest = useGameStore((s) => s.passQuest);
   const restorePassedQuests = useGameStore((s) => s.restorePassedQuests);
 
-  const activeQuest = getActiveQuest(quests, partnerMode);
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const activeQuest = getActiveQuest(quests, partnerMode, activeRole);
 
   if (!activeQuest) {
     return (
@@ -49,7 +54,8 @@ export function ActiveQuestCard() {
           </span>
         </div>
         <p className="mt-1 text-xs text-[#7E6978]">
-          Your cloud-pup is beaming! Ready for another gentle set of tasks?
+          {activeRole === 'partner' ? 'Your cozy bear' : 'Your cloud-pup'} is beaming! Ready for
+          another gentle set of tasks?
         </p>
         <button
           type="button"
@@ -84,6 +90,11 @@ export function ActiveQuestCard() {
           >
             {activeQuest.category}
           </span>
+          {activeQuest.createdBy && activeQuest.createdBy !== activeRole && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-[#EEF7FF] px-2 py-0.5 text-[10px] font-bold text-[#3D729E]">
+              From {activeQuest.createdBy === 'partner' ? `🐻 ${partnerName}` : '🐶 Cloud-Pup'}
+            </span>
+          )}
           {activeQuest.partnerOnly && (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FFE4EE] px-2 py-0.5 text-[10px] font-bold text-[#C24B79]">
               <Users className="h-2.5 w-2.5" />

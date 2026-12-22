@@ -51,7 +51,7 @@ export function ChatDrawer() {
 
   const presenceText = peerPresence.online
     ? `🟢 ${peerName} · ${peerPresence.sceneLocation === 'cottage' ? 'In Cottage' : 'On Island'}`
-    : `💤 ${peerName} · Resting`;
+    : `${peerName} · Offline`;
 
   useEffect(() => {
     const behavior: ScrollBehavior = hasMountedRef.current ? 'smooth' : 'auto';

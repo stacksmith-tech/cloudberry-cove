@@ -17,6 +17,8 @@ export type QuestPace = 'gentle' | 'today' | 'anytime';
 
 export type RoomRole = 'player' | 'partner';
 
+export type QuestAssignee = RoomRole | 'both';
+
 export type AvatarSpecies = 'cloud-pup' | 'bear';
 
 export type HangoutEmote = 'wave' | 'heart' | 'jump' | 'chill';
@@ -203,6 +205,7 @@ export interface Quest {
   pace?: QuestPace;
   completedAt?: number | null;
   createdBy?: RoomRole;
+  assignedTo?: QuestAssignee;
   createdAt: number;
 }
 
@@ -214,6 +217,7 @@ export interface NewQuestInput {
   pace?: QuestPace;
   starReward?: number;
   pearlReward?: number;
+  assignedTo?: QuestAssignee;
 }
 
 export interface PartnerQuestInput {
@@ -223,10 +227,14 @@ export interface PartnerQuestInput {
   pace: QuestPace;
   starReward: number;
   pearlReward: number;
+  assignedTo?: QuestAssignee;
 }
 
 export type QuestUpdatePatch = Partial<
-  Pick<Quest, 'title' | 'category' | 'priority' | 'pace' | 'starReward' | 'pearlReward' | 'passed'>
+  Pick<
+    Quest,
+    'title' | 'category' | 'priority' | 'pace' | 'starReward' | 'pearlReward' | 'passed' | 'assignedTo'
+  >
 >;
 
 export interface OutfitSetMeta {

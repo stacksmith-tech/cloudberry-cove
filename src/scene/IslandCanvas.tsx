@@ -211,9 +211,9 @@ export function IslandCanvas() {
   const peerNameTag = peerRole === 'partner' ? partnerName : 'Cloud-Pup';
 
   const showPeerOnIsland =
-    !isCottage && (!peerPresence.online || peerPresence.sceneLocation === 'island');
+    !isCottage && peerPresence.online && peerPresence.sceneLocation === 'island';
   const showPeerInCottage =
-    isCottage && (!peerPresence.online || peerPresence.sceneLocation === 'cottage');
+    isCottage && peerPresence.online && peerPresence.sceneLocation === 'cottage';
 
   return (
     <div

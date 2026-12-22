@@ -105,8 +105,15 @@ export function PartnerModeView() {
   const partnerName = useGameStore((s) => s.partnerName);
   const cottageState = useGameStore((s) => s.cottageState);
   const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const realtimeConnected = useGameStore((s) => s.realtimeConnected);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const recipientRole = activeRole === 'partner' ? 'player' : 'partner';
+  const recipientLabel = recipientRole === 'partner' ? `🐻 ${partnerName}` : '🐶 Cloud-Pup';
+  const senderDisplayName = activeRole === 'partner' ? partnerName || 'Mochi' : 'Cloud-Pup';
 
   const setViewMode = useGameStore((s) => s.setViewMode);
   const addPartnerQuest = useGameStore((s) => s.addPartnerQuest);
@@ -170,7 +177,7 @@ export function PartnerModeView() {
       note: mailNote.trim() || 'A little pearl surprise for your cozy day!',
       pearlsGift: amount,
       furnitureGiftId: selectedFurnitureGiftId || null,
-      fromName: partnerName || 'Mochi',
+      fromName: senderDisplayName,
     });
     setMailNote('');
     setSelectedFurnitureGiftId('');
@@ -188,6 +195,7 @@ export function PartnerModeView() {
       pace,
       starReward: clampBounty(starInput, 10),
       pearlReward: clampBounty(pearlInput, 5),
+      assignedTo: recipientRole,
     });
     playCozyChime(soundEnabled);
     setTitle('');
@@ -365,7 +373,7 @@ export function PartnerModeView() {
                     Cloud Post Gift &amp; Note
                   </h2>
                   <p className="truncate text-[11px] font-semibold text-[#7E6978]">
-                    Arrives in her mailbox with a bobbing heart flag
+                    Arrives in {recipientLabel}&apos;s mailbox with a bobbing heart flag
                   </p>
                 </div>
               </div>
@@ -378,7 +386,7 @@ export function PartnerModeView() {
                 type="text"
                 value={mailNote}
                 onChange={(e) => setMailNote(e.target.value)}
-                placeholder="Write a sweet note for her mailbox..."
+                placeholder={`Write a sweet note for ${recipientLabel}...`}
                 aria-label="Sweet mailbox note"
                 maxLength={140}
                 className="w-full select-text rounded-2xl border border-[#F2DCE6] bg-white/90 px-3 py-2 text-[12.5px] font-semibold text-[#4A3846] placeholder-[#A890A0] outline-none transition focus:border-[#D65A8A] focus:bg-white focus:ring-2 focus:ring-[#D65A8A]/20"
@@ -482,7 +490,7 @@ export function PartnerModeView() {
           <section aria-label="Quick-Add Quest" className="cozy-card p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-[15px] font-bold text-[#4A3846]">
-                Add a Cozy Quest
+                Give Quest to {recipientLabel}
               </h2>
               <span className="rounded-full bg-[#FFF0F5] px-2.5 py-0.5 text-[10px] font-bold text-[#C24B79]">
                 Live sync
@@ -495,7 +503,7 @@ export function PartnerModeView() {
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="What's a gentle quest for her?"
+                placeholder={`What's a gentle quest for ${recipientLabel}?`}
                 aria-label="Quest title"
                 maxLength={100}
                 className="w-full select-text rounded-2xl border border-[#F2DCE6] bg-[#FFF8FA] px-3.5 py-2.5 text-[13px] font-semibold text-[#4A3846] placeholder-[#A890A0] outline-none transition focus:border-[#D65A8A] focus:bg-white focus:ring-2 focus:ring-[#D65A8A]/20"
