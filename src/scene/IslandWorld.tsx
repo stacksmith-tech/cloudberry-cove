@@ -5,21 +5,30 @@ import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
 import type { IslandPalette } from '../types/game';
 import { playCozyChime } from '../utils/sound';
+import { ISLAND_HILLS, IslandLandmarks, getIslandSurfaceY } from './IslandLandmarks';
+import { IslandWildlife } from './IslandWildlife';
 
 interface TreePlacement {
-  pos: [number, number, number];
+  x: number;
+  z: number;
   scale: number;
   colorKey: 'treeA' | 'treeB' | 'treeC';
   phase: number;
 }
 
-const TREE_PLACEMENTS: TreePlacement[] = [
-  { pos: [-3.9, 0.22, -1.6], scale: 1.05, colorKey: 'treeA', phase: 0.2 },
-  { pos: [-3.1, 0.42, -3.35], scale: 0.92, colorKey: 'treeB', phase: 1.1 },
-  { pos: [1.35, 0.36, -3.5], scale: 1.12, colorKey: 'treeB', phase: 2.3 },
-  { pos: [3.25, 0.25, -2.1], scale: 0.96, colorKey: 'treeA', phase: 3.1 },
-  { pos: [3.9, 0.16, 0.15], scale: 0.88, colorKey: 'treeC', phase: 4.0 },
-  { pos: [-3.65, 0.08, 1.35], scale: 0.86, colorKey: 'treeC', phase: 5.2 },
+const PUFFY_TREE_PLACEMENTS: TreePlacement[] = [
+  { x: -4.35, z: -1.25, scale: 1.02, colorKey: 'treeA', phase: 0.2 },
+  { x: -4.05, z: -3.55, scale: 1.05, colorKey: 'treeB', phase: 1.1 },
+  { x: 1.85, z: -4.05, scale: 1.12, colorKey: 'treeB', phase: 2.3 },
+  { x: 4.65, z: -1.75, scale: 0.98, colorKey: 'treeA', phase: 3.1 },
+  { x: 4.95, z: 0.45, scale: 0.9, colorKey: 'treeC', phase: 4.0 },
+  { x: -3.95, z: 1.55, scale: 0.88, colorKey: 'treeC', phase: 5.2 },
+];
+
+const TIERED_TREE_PLACEMENTS: TreePlacement[] = [
+  { x: -2.55, z: -4.45, scale: 1.1, colorKey: 'treeC', phase: 0.7 },
+  { x: 3.55, z: -3.55, scale: 1.16, colorKey: 'treeA', phase: 2.0 },
+  { x: -5.15, z: 0.45, scale: 1.02, colorKey: 'treeB', phase: 3.6 },
 ];
 
 const COBBLESTONES: { pos: [number, number]; scale: [number, number]; rot: number }[] = [
@@ -31,17 +40,21 @@ const COBBLESTONES: { pos: [number, number]; scale: [number, number]; rot: numbe
   { pos: [0.76, 1.95], scale: [0.36, 0.26], rot: -0.22 },
   { pos: [1.18, 2.48], scale: [0.32, 0.24], rot: 0.18 },
   { pos: [1.55, 3.02], scale: [0.34, 0.25], rot: -0.12 },
+  { pos: [1.88, 3.56], scale: [0.33, 0.25], rot: 0.24 },
+  { pos: [2.18, 4.12], scale: [0.35, 0.26], rot: -0.18 },
+  { pos: [2.46, 4.66], scale: [0.33, 0.24], rot: 0.16 },
+  { pos: [2.68, 5.18], scale: [0.35, 0.25], rot: -0.1 },
 ];
 
 const FLOWER_SPOTS: { pos: [number, number, number]; colorIdx: 0 | 1 | 2; scale: number }[] = [
   { pos: [-2.4, 0.04, 1.2], colorIdx: 0, scale: 1.0 },
   { pos: [-2.05, 0.04, 1.55], colorIdx: 1, scale: 0.85 },
   { pos: [-1.85, 0.04, 0.95], colorIdx: 2, scale: 0.9 },
-  { pos: [2.15, 0.04, 0.8], colorIdx: 0, scale: 1.05 },
+  { pos: [2.35, 0.04, 0.65], colorIdx: 0, scale: 1.02 },
   { pos: [2.45, 0.04, 1.15], colorIdx: 2, scale: 0.85 },
   { pos: [1.85, 0.04, 1.35], colorIdx: 1, scale: 0.95 },
   { pos: [0.65, 0.04, -1.65], colorIdx: 0, scale: 0.92 },
-  { pos: [1.05, 0.04, -1.45], colorIdx: 1, scale: 0.88 },
+  { pos: [0.95, 0.04, -1.85], colorIdx: 1, scale: 0.88 },
   { pos: [-0.35, 0.04, 2.75], colorIdx: 2, scale: 0.95 },
   { pos: [-0.72, 0.04, 2.48], colorIdx: 0, scale: 0.82 },
   { pos: [2.85, 0.04, -0.65], colorIdx: 1, scale: 0.9 },
@@ -56,12 +69,12 @@ const STARLIGHT_LANTERN_SPOTS: [number, number, number][] = [
 ];
 
 const LAGOON_STAR_ORBS: { pos: [number, number, number]; color: string; phase: number }[] = [
-  { pos: [-5.6, 0.15, 4.1], color: '#FFE89E', phase: 0.3 },
-  { pos: [5.9, 0.22, 3.2], color: '#B4F2FF', phase: 1.4 },
-  { pos: [6.4, 0.18, -2.5], color: '#FFE89E', phase: 2.6 },
-  { pos: [-6.2, 0.25, -2.9], color: '#F6C2FF', phase: 3.8 },
-  { pos: [0.2, 0.14, 6.6], color: '#B4F2FF', phase: 4.7 },
-  { pos: [-2.8, 0.2, 6.1], color: '#FFE89E', phase: 5.5 },
+  { pos: [-6.8, 0.18, 5.2], color: '#FFE89E', phase: 0.3 },
+  { pos: [7.2, 0.22, 4.2], color: '#B4F2FF', phase: 1.4 },
+  { pos: [7.9, 0.2, -2.9], color: '#FFE89E', phase: 2.6 },
+  { pos: [-7.7, 0.25, -3.5], color: '#F6C2FF', phase: 3.8 },
+  { pos: [0.3, 0.16, 8.3], color: '#B4F2FF', phase: 4.7 },
+  { pos: [-3.6, 0.22, 7.6], color: '#FFE89E', phase: 5.5 },
 ];
 
 export function IslandWorld() {
@@ -146,9 +159,9 @@ export function IslandWorld() {
     let x = e.point.x;
     let z = e.point.z;
 
-    // Keep within walkable island circle
+    // Keep within expanded walkable island circle
+    const maxRadius = 5.45;
     const distFromCenter = Math.hypot(x, z);
-    const maxRadius = 4.25;
     if (distFromCenter > maxRadius) {
       x = (x / distFromCenter) * maxRadius;
       z = (z / distFromCenter) * maxRadius;
@@ -158,11 +171,29 @@ export function IslandWorld() {
     const cx = -1.55;
     const cz = -2.0;
     const dc = Math.hypot(x - cx, z - cz);
-    if (dc < 1.55) {
+    if (dc < 1.6) {
       const nx = dc > 0.001 ? (x - cx) / dc : 0.4;
       const nz = dc > 0.001 ? (z - cz) / dc : 0.9;
       x = cx + nx * 1.6;
       z = cz + nz * 1.6;
+    }
+
+    // Gently nudge outside Lily-Pad Pond around (3.45, 2.05)
+    const px = 3.45;
+    const pz = 2.05;
+    const dp = Math.hypot(x - px, z - pz);
+    if (dp < 1.35) {
+      const nx = dp > 0.001 ? (x - px) / dp : -0.85;
+      const nz = dp > 0.001 ? (z - pz) / dp : -0.52;
+      x = px + nx * 1.35;
+      z = pz + nz * 1.35;
+    }
+
+    // Re-clamp safely within walkable circle after obstacle nudges
+    const clampedDist = Math.hypot(x, z);
+    if (clampedDist > maxRadius) {
+      x = (x / clampedDist) * maxRadius;
+      z = (z / clampedDist) * maxRadius;
     }
 
     setAvatarTarget([x, 0, z]);
@@ -172,19 +203,19 @@ export function IslandWorld() {
     <group>
       {/* Pastel Ocean Water */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.42, 0]}>
-        <circleGeometry args={[32, 36]} />
-        <meshStandardMaterial color={palette.water} roughness={0.22} metalness={0.04} />
+        <circleGeometry args={[38, 40]} />
+        <meshStandardMaterial color={palette.water} roughness={0.25} metalness={0.04} />
       </mesh>
 
       {/* Soft Shore Foam Ring */}
       <mesh ref={foamRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.39, 0]}>
-        <ringGeometry args={[5.95, 6.55, 42]} />
+        <ringGeometry args={[7.35, 8.05, 48]} />
         <meshBasicMaterial color={palette.waterFoam} transparent opacity={0.78} />
       </mesh>
 
       {/* Pastel Sandy Beach Rim */}
       <mesh position={[0, -0.34, 0]}>
-        <cylinderGeometry args={[5.85, 6.25, 0.34, 38]} />
+        <cylinderGeometry args={[7.15, 7.65, 0.34, 42]} />
         <meshStandardMaterial color={palette.sand} roughness={0.42} />
       </mesh>
 
@@ -194,27 +225,17 @@ export function IslandWorld() {
         onPointerDown={handlePointerDown}
         onClick={handleGroundClick}
       >
-        <cylinderGeometry args={[5.05, 5.45, 0.3, 38]} />
+        <cylinderGeometry args={[6.25, 6.75, 0.3, 42]} />
         <meshStandardMaterial color={palette.grass} roughness={0.38} />
       </mesh>
 
       {/* Rounded Grassy Hills Framing the Back & Sides */}
-      <mesh position={[-3.2, -0.05, -2.7]} scale={[2.3, 0.95, 2.0]}>
-        <sphereGeometry args={[1, 20, 14]} />
-        <meshStandardMaterial color={palette.hill} roughness={0.4} />
-      </mesh>
-      <mesh position={[1.8, -0.08, -3.1]} scale={[2.5, 1.05, 2.1]}>
-        <sphereGeometry args={[1, 20, 14]} />
-        <meshStandardMaterial color={palette.hill} roughness={0.4} />
-      </mesh>
-      <mesh position={[3.65, -0.12, -1.2]} scale={[1.7, 0.72, 1.8]}>
-        <sphereGeometry args={[1, 18, 12]} />
-        <meshStandardMaterial color={palette.grass} roughness={0.4} />
-      </mesh>
-      <mesh position={[-3.85, -0.14, 0.5]} scale={[1.5, 0.62, 1.7]}>
-        <sphereGeometry args={[1, 18, 12]} />
-        <meshStandardMaterial color={palette.hill} roughness={0.4} />
-      </mesh>
+      {ISLAND_HILLS.map((hill, idx) => (
+        <mesh key={idx} position={hill.position} scale={hill.scale}>
+          <sphereGeometry args={[1, hill.segments[0], hill.segments[1]]} />
+          <meshStandardMaterial color={palette[hill.colorKey]} roughness={0.4} />
+        </mesh>
+      ))}
 
       {/* Cobblestone Path */}
       {COBBLESTONES.map((stone, idx) => (
@@ -245,16 +266,38 @@ export function IslandWorld() {
       />
 
       {/* Puffy Pastel Trees */}
-      {TREE_PLACEMENTS.map((tree, idx) => (
-        <PuffyTree
-          key={idx}
-          position={tree.pos}
-          scale={tree.scale}
-          foliageColor={palette[tree.colorKey]}
-          trunkColor={palette.trunk}
-          phase={tree.phase}
-        />
-      ))}
+      {PUFFY_TREE_PLACEMENTS.map((tree, idx) => {
+        const surfaceY = getIslandSurfaceY(tree.x, tree.z);
+        const onHill = surfaceY > 0.05;
+        return (
+          <PuffyTree
+            key={`puffy-${idx}`}
+            position={[tree.x, onHill ? surfaceY - 0.12 : surfaceY, tree.z]}
+            scale={tree.scale}
+            foliageColor={palette[tree.colorKey]}
+            trunkColor={palette.trunk}
+            phase={tree.phase}
+            showShadow={!onHill}
+          />
+        );
+      })}
+
+      {/* Tall Tiered Pastel Cypress / Sugar-Pine Trees for Lush Skyline Variety */}
+      {TIERED_TREE_PLACEMENTS.map((tree, idx) => {
+        const surfaceY = getIslandSurfaceY(tree.x, tree.z);
+        const onHill = surfaceY > 0.05;
+        return (
+          <TallTieredTree
+            key={`tiered-${idx}`}
+            position={[tree.x, onHill ? surfaceY - 0.14 : surfaceY, tree.z]}
+            scale={tree.scale}
+            foliageColor={palette[tree.colorKey]}
+            trunkColor={palette.trunk}
+            phase={tree.phase}
+            showShadow={!onHill}
+          />
+        );
+      })}
 
       {/* Tiny Pastel Flowers */}
       {FLOWER_SPOTS.map((fl, idx) => (
@@ -270,24 +313,54 @@ export function IslandWorld() {
       {activeIslandId === 'starlight-lagoon' && <StarlightLagoonAccents />}
       {activeIslandId === 'matcha-meadow' && <MatchaMeadowAccents />}
 
-      {/* Cute Wooden Pier on Front-Right Beach */}
-      <group position={[2.25, -0.12, 4.45]} rotation={[0, 0.45, 0]}>
-        {[0, 0.38, 0.76, 1.14].map((zOff, i) => (
+      {/* Rich Phase 5 Landscape Landmarks (Pond, Bridge, Picnic Nook, Fence, Beach Props & Flavor) */}
+      <IslandLandmarks islandId={activeIslandId} palette={palette} />
+
+      {/* Living Island Wildlife (Butterflies, Birds, Squirrel, Pond Duck, Sailboat & Ambient Particles) */}
+      <IslandWildlife islandId={activeIslandId} palette={palette} />
+
+      {/* Cute Wooden Pier on Expanded Front-Right Beach projecting cleanly into open water */}
+      <group position={[2.85, -0.12, 5.55]} rotation={[0, 0.47, 0]}>
+        {[0, 0.38, 0.76, 1.14, 1.52, 1.9, 2.28].map((zOff, i) => (
           <mesh key={i} position={[0, 0, zOff]}>
-            <boxGeometry args={[1.15, 0.08, 0.3]} />
+            <boxGeometry args={[1.18, 0.08, 0.3]} />
             <meshStandardMaterial color="#DFBA98" roughness={0.44} />
           </mesh>
         ))}
+        {/* Side support stringers under the planks */}
+        {[-0.46, 0.46].map((xOff, i) => (
+          <mesh key={`str-${i}`} position={[xOff, -0.065, 1.14]}>
+            <boxGeometry args={[0.09, 0.07, 2.32]} />
+            <meshStandardMaterial color="#C89F7B" roughness={0.45} />
+          </mesh>
+        ))}
         {[
-          [-0.48, -0.16, 0.1],
-          [0.48, -0.16, 0.1],
-          [-0.48, -0.16, 1.08],
-          [0.48, -0.16, 1.08],
+          [-0.5, -0.26, 0.12],
+          [0.5, -0.26, 0.12],
+          [-0.5, -0.26, 0.82],
+          [0.5, -0.26, 0.82],
+          [-0.5, -0.26, 1.52],
+          [0.5, -0.26, 1.52],
+          [-0.5, -0.26, 2.22],
+          [0.5, -0.26, 2.22],
         ].map((p, i) => (
           <mesh key={i} position={p as [number, number, number]}>
-            <cylinderGeometry args={[0.07, 0.08, 0.45, 8]} />
+            <cylinderGeometry args={[0.072, 0.082, 0.52, 8]} />
             <meshStandardMaterial color="#C59C79" roughness={0.46} />
           </mesh>
+        ))}
+        {/* Cute end mooring bollards at the outer pier tip */}
+        {[-0.5, 0.5].map((xOff, i) => (
+          <group key={`bollard-${i}`} position={[xOff, 0.04, 2.22]}>
+            <mesh position={[0, 0.1, 0]}>
+              <cylinderGeometry args={[0.062, 0.07, 0.2, 8]} />
+              <meshStandardMaterial color="#C59C79" roughness={0.44} />
+            </mesh>
+            <mesh position={[0, 0.21, 0]}>
+              <sphereGeometry args={[0.066, 8, 8]} />
+              <meshStandardMaterial color="#FFF4E6" roughness={0.34} />
+            </mesh>
+          </group>
         ))}
       </group>
 
@@ -718,12 +791,14 @@ function PuffyTree({
   foliageColor,
   trunkColor,
   phase,
+  showShadow = true,
 }: {
   position: [number, number, number];
   scale: number;
   foliageColor: string;
   trunkColor: string;
   phase: number;
+  showShadow?: boolean;
 }) {
   const crownRef = useRef<THREE.Group>(null);
 
@@ -736,11 +811,13 @@ function PuffyTree({
 
   return (
     <group position={position} scale={scale}>
-      {/* Soft blob shadow */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
-        <circleGeometry args={[0.75, 16]} />
-        <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
-      </mesh>
+      {/* Soft blob shadow on flat ground */}
+      {showShadow && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+          <circleGeometry args={[0.75, 16]} />
+          <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
+        </mesh>
+      )}
 
       {/* Rounded trunk */}
       <mesh position={[0, 0.55, 0]}>
@@ -765,6 +842,68 @@ function PuffyTree({
         <mesh position={[0.04, -0.02, -0.38]}>
           <sphereGeometry args={[0.44, 14, 12]} />
           <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+function TallTieredTree({
+  position,
+  scale,
+  foliageColor,
+  trunkColor,
+  phase,
+  showShadow = true,
+}: {
+  position: [number, number, number];
+  scale: number;
+  foliageColor: string;
+  trunkColor: string;
+  phase: number;
+  showShadow?: boolean;
+}) {
+  const crownRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    if (!crownRef.current) return;
+    const t = state.clock.elapsedTime;
+    crownRef.current.rotation.z = Math.sin(t * 1.15 + phase) * 0.032;
+    crownRef.current.rotation.x = Math.cos(t * 0.95 + phase) * 0.024;
+  });
+
+  return (
+    <group position={position} scale={scale}>
+      {showShadow && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+          <circleGeometry args={[0.68, 16]} />
+          <meshBasicMaterial color="#7C5E72" transparent opacity={0.14} depthWrite={false} />
+        </mesh>
+      )}
+
+      {/* Slender warm trunk */}
+      <mesh position={[0, 0.45, 0]}>
+        <cylinderGeometry args={[0.11, 0.17, 0.9, 10]} />
+        <meshStandardMaterial color={trunkColor} roughness={0.45} />
+      </mesh>
+
+      {/* Soft 3-tier pastel sugar-pine / cypress canopy */}
+      <group ref={crownRef} position={[0, 0.78, 0]}>
+        <mesh position={[0, 0.36, 0]}>
+          <coneGeometry args={[0.66, 0.88, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.36} />
+        </mesh>
+        <mesh position={[0, 0.86, 0]}>
+          <coneGeometry args={[0.52, 0.78, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.34} />
+        </mesh>
+        <mesh position={[0, 1.32, 0]}>
+          <coneGeometry args={[0.36, 0.66, 12]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.32} />
+        </mesh>
+        <mesh position={[0, 1.64, 0]}>
+          <sphereGeometry args={[0.11, 10, 8]} />
+          <meshStandardMaterial color={foliageColor} roughness={0.3} />
         </mesh>
       </group>
     </group>

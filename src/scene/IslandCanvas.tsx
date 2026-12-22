@@ -14,7 +14,7 @@ function IslandOrbitControls() {
   const { camera } = useThree();
 
   useEffect(() => {
-    camera.position.set(0.35, 6.2, 10.6);
+    camera.position.set(0.35, 6.7, 11.6);
     const controls = controlsRef.current;
     if (controls) {
       controls.target.set(0, 0.45, -0.25);
@@ -25,10 +25,10 @@ function IslandOrbitControls() {
   useFrame(() => {
     const controls = controlsRef.current;
     if (!controls) return;
-    // Gently clamp pan target so the player never loses the island on mobile touch pan
-    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -2.6, 2.6);
+    // Gently clamp pan target so the player can explore the wider island without losing it
+    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -3.9, 3.9);
     controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.3, 1.15);
-    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -2.6, 2.6);
+    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -3.9, 3.9);
   });
 
   return (
@@ -42,7 +42,7 @@ function IslandOrbitControls() {
       panSpeed={0.55}
       zoomSpeed={0.65}
       minDistance={5.4}
-      maxDistance={12.5}
+      maxDistance={15.8}
       minPolarAngle={Math.PI * 0.2}
       maxPolarAngle={Math.PI * 0.43}
       enablePan
@@ -124,7 +124,7 @@ export function IslandCanvas() {
     >
       <Canvas
         dpr={[1, 2]}
-        camera={{ position: [0.35, 6.2, 10.6], fov: 40, near: 0.1, far: 70 }}
+        camera={{ position: [0.35, 6.7, 11.6], fov: 40, near: 0.1, far: 85 }}
         gl={{
           antialias: true,
           alpha: true,
@@ -165,7 +165,7 @@ export function IslandCanvas() {
           </>
         ) : (
           <>
-            <fog attach="fog" args={[island.palette.fog, 14, 34]} />
+            <fog attach="fog" args={[island.palette.fog, 18, 44]} />
 
             {/* Soft pastel hemisphere + warm sun & sky fill lighting */}
             <hemisphereLight args={['#FFF8FC', '#C8E9D1', 1.3]} />
