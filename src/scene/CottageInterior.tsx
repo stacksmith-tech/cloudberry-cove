@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
@@ -7,6 +7,7 @@ import { useGameStore } from '../store/useGameStore';
 import type { CottageSlotId, FurnitureItem } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 import { FurnitureMesh } from './FurnitureMesh';
+import { getSkyColors, resolveTimeOfDay, SkyWeather } from './SkyWeather';
 
 const FLOOR_PLANK_COLORS = [
   '#F5DEC4',
@@ -32,13 +33,34 @@ export function CottageInterior() {
   const selectedCottageSlot = useGameStore((s) => s.selectedCottageSlot);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const walkMarker = useGameStore((s) => s.walkMarker);
+  const worldState = useGameStore((s) => s.worldState);
+  const timeOfDayMode = useGameStore((s) => s.timeOfDayMode);
   const setSelectedCottageSlot = useGameStore((s) => s.setSelectedCottageSlot);
   const toggleLamp = useGameStore((s) => s.toggleLamp);
   const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
+  const sitAtSpot = useGameStore((s) => s.sitAtSpot);
+
+  const [todTick, setTodTick] = useState(0);
+  useEffect(() => {
+    if (timeOfDayMode !== 'auto') return;
+    const id = window.setInterval(() => setTodTick((v) => v + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, [timeOfDayMode]);
 
   const island = useMemo(
     () => ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0],
     [activeIslandId]
+  );
+
+  const tod = useMemo(
+    () => resolveTimeOfDay(timeOfDayMode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [timeOfDayMode, todTick]
+  );
+
+  const windowSky = useMemo(
+    () => getSkyColors(island.palette, tod, worldState.weather),
+    [island.palette, tod, worldState.weather]
   );
 
   const furnitureMap = useMemo(() => {
@@ -97,7 +119,19 @@ export function CottageInterior() {
       return;
     }
 
-    if (hasItem && (slotId === 'table' || slotId === 'bed' || slotId === 'plushie')) {
+    if (hasItem && slotId === 'bed') {
+      playCozyChime(soundEnabled);
+      sitAtSpot('cottage-bed');
+      return;
+    }
+
+    if (hasItem && slotId === 'table') {
+      playCozyChime(soundEnabled);
+      sitAtSpot('cottage-tea');
+      return;
+    }
+
+    if (hasItem && slotId === 'plushie') {
       playCozyChime(soundEnabled);
       const target = INTERACT_WALK_TARGETS[slotId];
       if (target) {
@@ -199,15 +233,15 @@ export function CottageInterior() {
           {/* Soft Pastel Sky Backing (Upper skyTop + Lower skyBottom) */}
           <mesh position={[0, 0.16, 0.028]}>
             <circleGeometry args={[0.74, 24, 0, Math.PI]} />
-            <meshBasicMaterial color={island.palette.skyTop} />
+            <meshBasicMaterial color={windowSky.skyTop} />
           </mesh>
           <mesh position={[0, -0.01, 0.028]}>
             <planeGeometry args={[1.48, 0.34]} />
-            <meshBasicMaterial color={island.palette.skyTop} />
+            <meshBasicMaterial color={windowSky.skyTop} />
           </mesh>
           <mesh position={[0, -0.33, 0.029]}>
             <planeGeometry args={[1.48, 0.3]} />
-            <meshBasicMaterial color={island.palette.skyBottom} />
+            <meshBasicMaterial color={windowSky.skyBottom} />
           </mesh>
 
           {/* Tiny drifting pastel window clouds */}
@@ -401,6 +435,9 @@ export function CottageInterior() {
       {walkMarker && (
         <CottageWalkRipple x={walkMarker.x} z={walkMarker.z} nonce={walkMarker.nonce} />
       )}
+
+      {/* Cozy Rain Streaks Visible Outside the Arched Bay Window */}
+      <SkyWeather palette={island.palette} tod={tod} weather={worldState.weather} indoors />
     </group>
   );
 }

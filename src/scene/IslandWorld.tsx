@@ -7,6 +7,7 @@ import type { IslandPalette } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 import { ISLAND_HILLS, IslandLandmarks, getIslandSurfaceY } from './IslandLandmarks';
 import { IslandWildlife } from './IslandWildlife';
+import { IslandExpansions } from './IslandExpansions';
 
 interface TreePlacement {
   x: number;
@@ -84,6 +85,8 @@ export function IslandWorld() {
   const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const enterCottage = useGameStore((s) => s.enterCottage);
   const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
+  const startFishing = useGameStore((s) => s.startFishing);
+  const unlockedIslets = useGameStore((s) => s.worldState.unlockedIslets);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
 
   const hasUnreadMail = useMemo(
@@ -152,6 +155,13 @@ export function IslandWorld() {
     setMailboxOpen(true);
   };
 
+  const handlePierTipTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (isDragGesture(e)) return;
+    playCozyChime(soundEnabled);
+    startFishing();
+  };
+
   const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (isDragGesture(e)) return;
@@ -159,8 +169,13 @@ export function IslandWorld() {
     let x = e.point.x;
     let z = e.point.z;
 
-    // Keep within expanded walkable island circle
-    const maxRadius = 5.45;
+    const nearEastBridge =
+      unlockedIslets.includes('hot-spring') && x > 4.95 && Math.abs(z + 0.55) < 0.85;
+    const nearSwBridge =
+      unlockedIslets.includes('cafe-deck') && x < -4.65 && z > 1.95 && z < 3.45;
+
+    // Keep within expanded walkable island circle (allowing smooth step-on to unlocked bridges)
+    const maxRadius = nearEastBridge || nearSwBridge ? 6.2 : 5.45;
     const distFromCenter = Math.hypot(x, z);
     if (distFromCenter > maxRadius) {
       x = (x / distFromCenter) * maxRadius;
@@ -319,6 +334,9 @@ export function IslandWorld() {
       {/* Living Island Wildlife (Butterflies, Birds, Squirrel, Pond Duck, Sailboat & Ambient Particles) */}
       <IslandWildlife islandId={activeIslandId} palette={palette} />
 
+      {/* Phase 7 Interactive World Expansions (Garden Bed, Daily Foraging, Sit Spots, Fishing Bobber, Bridge Islets) */}
+      <IslandExpansions islandId={activeIslandId} palette={palette} />
+
       {/* Cute Wooden Pier on Expanded Front-Right Beach projecting cleanly into open water */}
       <group position={[2.85, -0.12, 5.55]} rotation={[0, 0.47, 0]}>
         {[0, 0.38, 0.76, 1.14, 1.52, 1.9, 2.28].map((zOff, i) => (
@@ -362,6 +380,15 @@ export function IslandWorld() {
             </mesh>
           </group>
         ))}
+        {/* Generous tappable fishing target at outer wooden pier tip */}
+        <mesh
+          position={[0, 0.26, 1.98]}
+          onPointerDown={handlePointerDown}
+          onClick={handlePierTipTap}
+        >
+          <boxGeometry args={[1.42, 0.65, 1.15]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+        </mesh>
       </group>
 
       {/* Tap-to-Walk Ground Ring Feedback */}

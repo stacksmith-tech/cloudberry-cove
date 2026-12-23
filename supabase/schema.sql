@@ -1,4 +1,4 @@
--- Cloudberry Cove — Phase 3, 4 & 6 Supabase Schema, RLS, Realtime & Atomic RPC
+-- Cloudberry Cove — Phase 3, 4, 6 & 7 Supabase Schema, RLS, Realtime & Atomic RPC
 -- Run this in the Supabase SQL Editor for your project.
 
 create extension if not exists pgcrypto;
@@ -38,6 +38,7 @@ create table if not exists public.player_state (
   bag_items jsonb not null default '[]'::jsonb,
   cottage_state jsonb not null default '{"placed":{"rug":{"itemId":"rug-berry-patch","rotation":0},"bed":{"itemId":"bed-cloudberry","rotation":0},"table":{"itemId":"table-cream-tea","rotation":0},"lamp":{"itemId":"lamp-berry-glow","rotation":0}},"unlockedFurnitureIds":["rug-berry-patch","bed-cloudberry","table-cream-tea","lamp-berry-glow"],"lampOn":true}'::jsonb,
   mailbox_notes jsonb not null default '[{"id":"mail-welcome-cottage","fromName":"Cloud Post","note":"Welcome to your cozy cottage! Tap the door to decorate inside and claim these starter pearls.","pearlsGift":5,"furnitureGiftId":"plushie-cloud","createdAt":1,"claimed":false}]'::jsonb,
+  world_state jsonb not null default '{"gardenPlots":[{"plotIndex":0,"seedId":"cloudberry-rose","stage":1,"lastWateredAt":0},{"plotIndex":1,"seedId":null,"stage":0,"lastWateredAt":0},{"plotIndex":2,"seedId":null,"stage":0,"lastWateredAt":0}],"unlockedIslets":[],"foragedDate":"","foragedSpotIds":[],"weather":"sunny","fishCaughtCount":0,"treatsCraftedCount":0}'::jsonb,
   partner_mode boolean not null default true,
   partner_name text not null default 'Mochi',
   updated_at timestamptz not null default now()
@@ -53,6 +54,10 @@ alter table public.player_state
 -- Phase 6 idempotent migrations for existing databases
 alter table public.player_state
   add column if not exists partner_equipped jsonb not null default '{"hat":null,"top":"cloud-post-top","bottom":null,"accessory":null}'::jsonb;
+
+-- Phase 7 idempotent migrations for existing databases
+alter table public.player_state
+  add column if not exists world_state jsonb not null default '{"gardenPlots":[{"plotIndex":0,"seedId":"cloudberry-rose","stage":1,"lastWateredAt":0},{"plotIndex":1,"seedId":null,"stage":0,"lastWateredAt":0},{"plotIndex":2,"seedId":null,"stage":0,"lastWateredAt":0}],"unlockedIslets":[],"foragedDate":"","foragedSpotIds":[],"weather":"sunny","fishCaughtCount":0,"treatsCraftedCount":0}'::jsonb;
 
 -- 4. Quests (active & completed quests for a room)
 create table if not exists public.quests (

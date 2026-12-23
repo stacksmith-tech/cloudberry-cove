@@ -2,12 +2,15 @@ import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OUTFIT_CATALOG } from '../data/catalog';
+import { SIT_SPOTS } from '../data/worldCatalog';
 import { useGameStore } from '../store/useGameStore';
 import type {
   AvatarSpecies,
+  CoupleInteractionType,
   EquippedOutfit,
   HangoutEmote,
   OutfitPiece,
+  SitSpotId,
   SpeechBubbleState,
 } from '../types/game';
 
@@ -50,6 +53,12 @@ export interface AvatarRigProps {
   emote?: HangoutEmote | null;
   /** Incrementing nonce to trigger emote playback */
   emoteNonce?: number;
+  /** Optional active sit/soak/nap spot */
+  sitSpot?: SitSpotId | null;
+  /** Live couple interaction burst */
+  coupleInteraction?: CoupleInteractionType | null;
+  /** Incrementing nonce to trigger couple interaction burst */
+  coupleNonce?: number;
   /** Optional floating 3D speech bubble */
   speechBubble?: SpeechBubbleState | null;
   /** Subtle peer name tag shown when no speech bubble is active */
@@ -70,6 +79,9 @@ export function AvatarRig({
   equippedOverride,
   emote = null,
   emoteNonce = 0,
+  sitSpot = null,
+  coupleInteraction = null,
+  coupleNonce = 0,
   overlayRef,
 }: AvatarRigProps) {
   const effectiveMode: 'local' | 'remote' | 'static-buddy' | 'turntable' =
@@ -103,8 +115,17 @@ export function AvatarRig({
   const buddyPositionRef = useRef<[number, number, number]>(buddyPosition);
   buddyPositionRef.current = buddyPosition;
 
+  const activeSitSpot =
+    effectiveMode !== 'turntable' && sitSpot ? (SIT_SPOTS[sitSpot] ?? null) : null;
+  const sitSpotRef = useRef(activeSitSpot);
+  sitSpotRef.current = activeSitSpot;
+  const seatBlendRef = useRef(activeSitSpot ? 1 : 0);
+
   const initialPos = useMemo<[number, number, number]>(() => {
     if (effectiveMode === 'turntable') return [0, 0, 0];
+    if (activeSitSpot) {
+      return [activeSitSpot.position[0], activeSitSpot.position[1], activeSitSpot.position[2]];
+    }
     if (effectiveMode === 'remote') {
       const target = remoteTarget ?? buddyPosition;
       return [target[0], 0, target[2]];
@@ -116,9 +137,15 @@ export function AvatarRig({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const currentPos = useRef(new THREE.Vector3(initialPos[0], 0, initialPos[2]));
+  const currentPos = useRef(new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]));
   const currentYaw = useRef(
-    effectiveMode === 'turntable' ? 0 : effectiveMode === 'static-buddy' ? -0.35 : 0
+    activeSitSpot
+      ? activeSitSpot.yaw
+      : effectiveMode === 'turntable'
+        ? 0
+        : effectiveMode === 'static-buddy'
+          ? -0.35
+          : 0
   );
   const jumpTimer = useRef(0);
   const lastCelebrate = useRef(celebrateNonce);
@@ -127,6 +154,11 @@ export function AvatarRig({
   const emoteTimerRef = useRef(0);
   const emoteDurationRef = useRef(1.8);
   const lastEmoteNonceRef = useRef(emoteNonce);
+
+  const activeCoupleRef = useRef<CoupleInteractionType | null>(null);
+  const coupleTimerRef = useRef(0);
+  const coupleDurationRef = useRef(2.0);
+  const lastCoupleNonceRef = useRef(coupleNonce);
 
   useEffect(() => {
     if (effectiveMode !== 'local' && effectiveMode !== 'turntable') {
@@ -148,6 +180,26 @@ export function AvatarRig({
     emoteDurationRef.current = duration;
     emoteTimerRef.current = duration;
   }, [emote, emoteNonce]);
+
+  useEffect(() => {
+    if (
+      !coupleInteraction ||
+      !coupleNonce ||
+      coupleNonce === lastCoupleNonceRef.current
+    ) {
+      return;
+    }
+    lastCoupleNonceRef.current = coupleNonce;
+    activeCoupleRef.current = coupleInteraction;
+    const duration =
+      coupleInteraction === 'hug'
+        ? 2.1
+        : coupleInteraction === 'high-five'
+          ? 1.65
+          : 2.2;
+    coupleDurationRef.current = duration;
+    coupleTimerRef.current = duration;
+  }, [coupleInteraction, coupleNonce]);
 
   const activeEquipped = equippedOverride ?? storeEquippedOutfit;
 
@@ -206,10 +258,28 @@ export function AvatarRig({
     if (!root || !bounce) return;
 
     let isWalking = false;
+    const spot = sitSpotRef.current;
+    const isSeated = Boolean(spot && effectiveMode !== 'turntable');
 
     if (effectiveMode === 'turntable') {
       currentPos.current.set(0, 0, 0);
       currentYaw.current = 0;
+    } else if (spot) {
+      const [sx, sy, sz] = spot.position;
+      const dist = Math.hypot(sx - currentPos.current.x, sz - currentPos.current.z);
+      if (dist > 5.2) {
+        currentPos.current.set(sx, sy, sz);
+      } else {
+        const lerpRate = Math.min(1, delta * 9);
+        currentPos.current.x += (sx - currentPos.current.x) * lerpRate;
+        currentPos.current.y += (sy - currentPos.current.y) * lerpRate;
+        currentPos.current.z += (sz - currentPos.current.z) * lerpRate;
+      }
+
+      let yawDiff = spot.yaw - currentYaw.current;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      currentYaw.current += yawDiff * Math.min(1, delta * 10);
     } else if (effectiveMode === 'local' || effectiveMode === 'remote') {
       const target = effectiveMode === 'local' ? avatarTargetRef.current : remoteTargetRef.current;
       const targetX = target[0];
@@ -217,6 +287,8 @@ export function AvatarRig({
       const dx = targetX - currentPos.current.x;
       const dz = targetZ - currentPos.current.z;
       const dist = Math.hypot(dx, dz);
+
+      currentPos.current.y += (0 - currentPos.current.y) * Math.min(1, delta * 10);
 
       if (effectiveMode === 'remote' && dist > 8.5) {
         // Snap across large scene jumps
@@ -238,6 +310,7 @@ export function AvatarRig({
       // Static buddy: settle gently on buddyPosition and face toward the local avatar
       const bp = buddyPositionRef.current;
       currentPos.current.x += (bp[0] - currentPos.current.x) * Math.min(1, delta * 6);
+      currentPos.current.y += (0 - currentPos.current.y) * Math.min(1, delta * 8);
       currentPos.current.z += (bp[2] - currentPos.current.z) * Math.min(1, delta * 6);
 
       const localTarget = avatarTargetRef.current;
@@ -251,8 +324,12 @@ export function AvatarRig({
       currentYaw.current += diff * Math.min(1, delta * 3);
     }
 
-    root.position.set(currentPos.current.x, 0, currentPos.current.z);
+    root.position.set(currentPos.current.x, currentPos.current.y, currentPos.current.z);
     root.rotation.y = currentYaw.current;
+
+    const targetSeatBlend = isSeated ? 1 : 0;
+    seatBlendRef.current += (targetSeatBlend - seatBlendRef.current) * Math.min(1, delta * 10);
+    const seatBlend = seatBlendRef.current;
 
     // Happy jump celebration animation
     let jumpY = 0;
@@ -328,22 +405,100 @@ export function AvatarRig({
       }
     }
 
-    const totalJumpY = Math.max(jumpY, emoteY);
-    const totalSquashY = jumpTimer.current > 0 ? squashY : emoteSquashY;
+    // Live couple interaction bursts ('hug', 'high-five', 'share-tea')
+    let coupleY = 0;
+    let coupleLeanX = 0;
+    let coupleTilt = 0;
+    let coupleHeadTilt = 0;
+    let coupleSquashY = 1;
+    let isHugging = false;
+    let hugEnv = 0;
+    let isHighFive = false;
+    let highFiveProgress = 0;
+    let isShareTea = false;
+    let coupleSparkles = false;
+    let coupleSparkleProgress = 0;
+    let coupleHearts = false;
+    let coupleHeartProgress = 0;
+
+    if (coupleTimerRef.current > 0 && activeCoupleRef.current) {
+      coupleTimerRef.current = Math.max(0, coupleTimerRef.current - delta);
+      const progress = 1 - coupleTimerRef.current / coupleDurationRef.current;
+      const env =
+        Math.sin(Math.min(1, progress * 5) * (Math.PI / 2)) *
+        Math.sin(Math.min(1, (1 - progress) * 5) * (Math.PI / 2));
+
+      switch (activeCoupleRef.current) {
+        case 'hug':
+          isHugging = true;
+          hugEnv = env;
+          coupleLeanX = 0.24 * env;
+          coupleY = Math.abs(Math.sin(progress * Math.PI * 2.5)) * 0.16 * env;
+          coupleSquashY = 1 + Math.sin(progress * Math.PI * 5) * 0.06 * env;
+          coupleHeadTilt = 0.12 * env;
+          coupleHearts = true;
+          coupleHeartProgress = progress;
+          break;
+        case 'high-five': {
+          const hopWave = Math.abs(Math.sin(progress * Math.PI * 1.5));
+          isHighFive = true;
+          highFiveProgress = progress;
+          coupleY = hopWave * 0.68 * (1 - progress * 0.15);
+          coupleSquashY = 1 + hopWave * 0.12 - (1 - hopWave) * 0.05;
+          coupleTilt = -0.14 * env;
+          coupleHeadTilt = -0.1 * env;
+          coupleSparkles = true;
+          coupleSparkleProgress = progress;
+          break;
+        }
+        case 'share-tea':
+          isShareTea = true;
+          coupleTilt = Math.sin(progress * Math.PI * 4) * 0.13 * env;
+          coupleHeadTilt = Math.sin(progress * Math.PI * 4 - 0.5) * 0.12 * env;
+          coupleY = Math.abs(Math.sin(progress * Math.PI * 4)) * 0.05 * env;
+          coupleSparkles = true;
+          coupleSparkleProgress = progress;
+          break;
+      }
+    }
+
+    const totalJumpY = Math.max(jumpY, emoteY, coupleY);
+    const totalSquashY =
+      jumpTimer.current > 0
+        ? squashY
+        : coupleTimerRef.current > 0
+          ? coupleSquashY
+          : emoteSquashY;
     const totalSquashX = 1 / Math.sqrt(totalSquashY);
 
+    // Seated / soaking / napping body offsets & sleepy sway
+    const isNapping = Boolean(spot && spot.prop === 'nap');
+    const isSoaking = Boolean(spot && spot.prop === 'soak');
+    const isHoldingSnack = Boolean(spot && (spot.prop === 'tea' || spot.prop === 'berry'));
+    const seatDropY = (isSoaking ? -0.2 : -0.11) * seatBlend;
+    const napSway = isNapping ? Math.sin(t * 1.45) * 0.06 * seatBlend : 0;
+    const napHeadTilt = isNapping
+      ? (0.22 + Math.sin(t * 1.45 - 0.4) * 0.06) * seatBlend
+      : 0;
+    const napHeadNod = isNapping
+      ? (0.14 + Math.sin(t * 1.45) * 0.04) * seatBlend
+      : 0;
+
     const idlePhase = effectiveMode === 'static-buddy' || effectiveMode === 'remote' ? 1.4 : 0;
-    const idleBob = Math.sin(t * 2.8 + idlePhase) * 0.035;
+    const idleBobAmp = isSeated ? (isSoaking || isNapping ? 0.014 : 0.018) : 0.035;
+    const idleBob = Math.sin(t * (isNapping ? 1.8 : 2.8) + idlePhase) * idleBobAmp;
     const walkBounce = isWalking ? Math.abs(Math.sin(t * 11)) * 0.095 : 0;
     const walkTilt = isWalking ? Math.sin(t * 11) * 0.09 : 0;
 
-    bounce.position.y = idleBob + walkBounce + totalJumpY;
-    bounce.rotation.z = walkTilt + emoteTilt;
+    bounce.position.y = seatDropY + idleBob + walkBounce + totalJumpY;
+    bounce.rotation.x = coupleLeanX;
+    bounce.rotation.z = walkTilt + emoteTilt + coupleTilt + napSway;
     bounce.rotation.y = jumpSpin + emoteSpin;
     bounce.scale.set(totalSquashX, totalSquashY, totalSquashX);
 
     if (headGroupRef.current) {
-      headGroupRef.current.rotation.z = emoteHeadTilt;
+      headGroupRef.current.rotation.z = emoteHeadTilt + coupleHeadTilt + napHeadTilt;
+      headGroupRef.current.rotation.x = napHeadNod;
     }
 
     // Ears: round teddy ears perk gently; Cloud-Pup ears flop softly
@@ -364,19 +519,45 @@ export function AvatarRig({
       if (rightEarRef.current) rightEarRef.current.rotation.z = earFlop;
     }
 
-    // Limbs swing while waddling, cheer on hops, and wave right arm during 'wave'
+    // Limbs swing while waddling, tuck forward when seated, cheer/hug/high-five/wave
     const limbSwing = isWalking ? Math.sin(t * 11) * 0.55 : 0;
+    const seatedLegX = -1.15;
     const cheerLift = jumpY > 0.04 ? -1.05 : emoteCheer;
-    if (leftLegRef.current) leftLegRef.current.rotation.x = limbSwing;
-    if (rightLegRef.current) rightLegRef.current.rotation.x = -limbSwing;
+
+    if (leftLegRef.current) {
+      leftLegRef.current.rotation.x = THREE.MathUtils.lerp(limbSwing, seatedLegX, seatBlend);
+    }
+    if (rightLegRef.current) {
+      rightLegRef.current.rotation.x = THREE.MathUtils.lerp(-limbSwing, seatedLegX, seatBlend);
+    }
     if (leftArmRef.current) {
-      leftArmRef.current.rotation.x = -limbSwing * 0.7;
-      leftArmRef.current.rotation.z = 0.42 + cheerLift;
+      if (isHugging) {
+        leftArmRef.current.rotation.x = -0.95 * hugEnv;
+        leftArmRef.current.rotation.z = 0.42 - 0.35 * hugEnv;
+      } else if (isHoldingSnack && cheerLift === 0) {
+        leftArmRef.current.rotation.x = -0.58 * seatBlend;
+        leftArmRef.current.rotation.z = THREE.MathUtils.lerp(0.42, 0.22, seatBlend);
+      } else {
+        leftArmRef.current.rotation.x = -limbSwing * 0.7;
+        leftArmRef.current.rotation.z = 0.42 + cheerLift;
+      }
     }
     if (rightArmRef.current) {
-      if (isWaving) {
+      if (isHighFive) {
+        rightArmRef.current.rotation.x = -0.45 + Math.sin(highFiveProgress * Math.PI * 4) * 0.16;
+        rightArmRef.current.rotation.z = -2.65;
+      } else if (isHugging) {
+        rightArmRef.current.rotation.x = -0.95 * hugEnv;
+        rightArmRef.current.rotation.z = -0.42 + 0.35 * hugEnv;
+      } else if (isWaving) {
         rightArmRef.current.rotation.x = -0.35;
         rightArmRef.current.rotation.z = -2.32 + Math.sin(t * 16) * 0.42;
+      } else if (isShareTea) {
+        rightArmRef.current.rotation.x = -0.82 + Math.sin(t * 8) * 0.12;
+        rightArmRef.current.rotation.z = -0.26;
+      } else if (isHoldingSnack && cheerLift === 0) {
+        rightArmRef.current.rotation.x = -0.58 * seatBlend;
+        rightArmRef.current.rotation.z = THREE.MathUtils.lerp(-0.42, -0.22, seatBlend);
       } else {
         rightArmRef.current.rotation.x = limbSwing * 0.7;
         rightArmRef.current.rotation.z = -0.42 - cheerLift;
@@ -387,13 +568,17 @@ export function AvatarRig({
       tailRef.current.rotation.y = Math.sin(t * (isWalking ? 12 : 4.2)) * (isBear ? 0.16 : 0.25);
     }
 
-    // 3D Sparkles burst during celebration or 'jump' emote
+    // 3D Sparkles burst during celebration, 'jump' emote, or 'high-five'/'share-tea' couple interaction
     if (sparkleGroupRef.current) {
-      const active = jumpTimer.current > 0 || emoteSparkles;
+      const active = jumpTimer.current > 0 || emoteSparkles || coupleSparkles;
       sparkleGroupRef.current.visible = active;
       if (active) {
         const progress =
-          jumpTimer.current > 0 ? 1 - jumpTimer.current / 1.25 : emoteSparkleProgress;
+          jumpTimer.current > 0
+            ? 1 - jumpTimer.current / 1.25
+            : coupleSparkles
+              ? coupleSparkleProgress
+              : emoteSparkleProgress;
         sparkleGroupRef.current.children.forEach((child, i) => {
           const sp = sparkles[i];
           if (!sp) return;
@@ -412,11 +597,12 @@ export function AvatarRig({
       }
     }
 
-    // Rising pink pastel heart/octahedron burst during 'heart' emote
+    // Rising pink pastel heart/octahedron burst during 'heart' emote or 'hug' couple interaction
     if (heartGroupRef.current) {
-      heartGroupRef.current.visible = emoteHearts;
-      if (emoteHearts) {
-        const p = emoteHeartProgress;
+      const heartsActive = emoteHearts || coupleHearts;
+      heartGroupRef.current.visible = heartsActive;
+      if (heartsActive) {
+        const p = coupleHearts ? coupleHeartProgress : emoteHeartProgress;
         heartGroupRef.current.children.forEach((child, i) => {
           const hp = heartParticles[i];
           if (!hp) return;
@@ -440,7 +626,7 @@ export function AvatarRig({
       const v = projVecRef.current;
       v.set(
         currentPos.current.x,
-        1.85 + Math.max(0, bounce.position.y),
+        currentPos.current.y + 1.85 + Math.max(-0.22, bounce.position.y),
         currentPos.current.z
       );
       v.project(state.camera);
@@ -467,8 +653,12 @@ export function AvatarRig({
 
   return (
     <group ref={rootRef} position={initialPos}>
-      {/* Lightweight blob shadow on the ground */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+      {/* Lightweight blob shadow on the ground (hidden while soaking in hot spring) */}
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.02, 0]}
+        visible={activeSitSpot?.prop !== 'soak'}
+      >
         <circleGeometry args={[0.42, 20]} />
         <meshBasicMaterial color="#7C5E72" transparent opacity={0.18} depthWrite={false} />
       </mesh>
@@ -768,6 +958,10 @@ export function AvatarRig({
           </mesh>
         </group>
 
+        {/* Held cozy teacup or berry snack when seated at a tea/picnic spot */}
+        {activeSitSpot?.prop === 'tea' && <HeldTeaCupMesh />}
+        {activeSitSpot?.prop === 'berry' && <HeldBerrySnackMesh />}
+
         {/* Fluffy tail (round teddy tail for bear, cloud puff tail for pup) */}
         <mesh ref={tailRef} position={[0, 0.28, -0.32]} scale={[1, 0.95, 1]}>
           <sphereGeometry args={[isBear ? 0.115 : 0.11, 12, 12]} />
@@ -785,7 +979,7 @@ export function AvatarRig({
         ))}
       </group>
 
-      {/* 3D Rising Pink Pastel Heart/Octahedron Burst for 'heart' emote */}
+      {/* 3D Rising Pink Pastel Heart/Octahedron Burst for 'heart' emote & 'hug' */}
       <group ref={heartGroupRef} visible={false}>
         {heartParticles.map((hp, i) => (
           <group key={i}>
@@ -813,6 +1007,78 @@ export function AvatarRig({
           </group>
         ))}
       </group>
+    </group>
+  );
+}
+
+function HeldTeaCupMesh() {
+  return (
+    <group position={[0, 0.37, 0.42]}>
+      {/* Pastel cream saucer */}
+      <mesh position={[0, -0.04, 0]}>
+        <cylinderGeometry args={[0.095, 0.082, 0.016, 14]} />
+        <meshStandardMaterial color="#FFFDF9" roughness={0.28} />
+      </mesh>
+      {/* Cute berry-pink teacup */}
+      <mesh position={[0, 0.005, 0]}>
+        <cylinderGeometry args={[0.064, 0.048, 0.075, 14]} />
+        <meshStandardMaterial color="#FFB8D0" roughness={0.28} />
+      </mesh>
+      {/* Warm honey-tea fill */}
+      <mesh position={[0, 0.038, 0]}>
+        <cylinderGeometry args={[0.054, 0.054, 0.008, 12]} />
+        <meshStandardMaterial color="#D89E6A" roughness={0.2} />
+      </mesh>
+      {/* Curved handle */}
+      <mesh position={[0.064, 0.008, 0]} rotation={[0, 0, -Math.PI / 2]}>
+        <torusGeometry args={[0.024, 0.008, 6, 10, Math.PI]} />
+        <meshStandardMaterial color="#FFFDF9" roughness={0.28} />
+      </mesh>
+      {/* Gentle steam puff */}
+      <mesh position={[0.008, 0.095, 0]}>
+        <sphereGeometry args={[0.02, 8, 8]} />
+        <meshBasicMaterial color="#FFFFFF" transparent opacity={0.55} />
+      </mesh>
+    </group>
+  );
+}
+
+function HeldBerrySnackMesh() {
+  return (
+    <group position={[0, 0.37, 0.42]}>
+      {/* Pastel dessert plate */}
+      <mesh position={[0, -0.036, 0]}>
+        <cylinderGeometry args={[0.095, 0.082, 0.016, 14]} />
+        <meshStandardMaterial color="#FFF6E8" roughness={0.28} />
+      </mesh>
+      {/* Golden berry tart crust */}
+      <mesh position={[0, -0.01, 0]}>
+        <cylinderGeometry args={[0.068, 0.056, 0.036, 12]} />
+        <meshStandardMaterial color="#F2C28B" roughness={0.38} />
+      </mesh>
+      {/* Whipped cream puff */}
+      <mesh position={[0, 0.016, 0]} scale={[1.15, 0.72, 1.15]}>
+        <sphereGeometry args={[0.044, 10, 10]} />
+        <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+      </mesh>
+      {/* Trio of bright cloudberries */}
+      <mesh position={[0, 0.052, 0.004]}>
+        <sphereGeometry args={[0.024, 8, 8]} />
+        <meshStandardMaterial color="#FF7EA8" roughness={0.25} />
+      </mesh>
+      <mesh position={[-0.024, 0.038, 0.016]}>
+        <sphereGeometry args={[0.02, 8, 8]} />
+        <meshStandardMaterial color="#FF9EBB" roughness={0.25} />
+      </mesh>
+      <mesh position={[0.024, 0.038, 0.014]}>
+        <sphereGeometry args={[0.02, 8, 8]} />
+        <meshStandardMaterial color="#FF9EBB" roughness={0.25} />
+      </mesh>
+      {/* Tiny mint leaf garnish */}
+      <mesh position={[0.028, 0.056, -0.012]} rotation={[0.2, 0.4, -0.45]} scale={[1.35, 0.45, 0.65]}>
+        <sphereGeometry args={[0.018, 8, 8]} />
+        <meshStandardMaterial color="#8DD6A5" roughness={0.35} />
+      </mesh>
     </group>
   );
 }

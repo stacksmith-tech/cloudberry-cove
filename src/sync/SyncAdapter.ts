@@ -2,6 +2,7 @@ import type {
   BagItem,
   ChatMessage,
   CottageState,
+  CoupleInteractionType,
   EquippedOutfit,
   HangoutEmote,
   IslandId,
@@ -11,7 +12,9 @@ import type {
   QuestUpdatePatch,
   RoomRole,
   SceneLocation,
+  SitSpotId,
   SyncMode,
+  WorldExpansionState,
 } from '../types/game';
 
 export interface AuthSessionInfo {
@@ -40,6 +43,7 @@ export interface PlayerStateSnapshot {
   cottageState: CottageState;
   mailboxMessages: MailboxMessage[];
   chatMessages?: ChatMessage[];
+  worldState: WorldExpansionState;
   partnerMode: boolean;
   partnerName: string;
   updatedAt: number;
@@ -53,6 +57,9 @@ export interface HangoutPresencePayload {
   sceneLocation: SceneLocation;
   islandId: IslandId;
   position: [number, number, number];
+  sitSpot?: SitSpotId | null;
+  coupleInteraction?: CoupleInteractionType | null;
+  coupleNonce?: number;
 }
 
 export interface HangoutBroadcastPayload extends HangoutPresencePayload {

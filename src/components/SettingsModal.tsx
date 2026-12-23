@@ -1,7 +1,9 @@
 import {
   ArrowRight,
+  Camera,
   Cloud,
   CloudOff,
+  CloudSun,
   HeartHandshake,
   LogOut,
   Music,
@@ -13,7 +15,22 @@ import {
   X,
 } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
+import type { TimeOfDayMode, WeatherMode } from '../types/game';
 import { cozyAudioEngine, ISLAND_MUSIC_THEMES } from '../utils/ambientAudio';
+
+const TIME_OF_DAY_OPTIONS: { id: TimeOfDayMode; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'dawn', label: 'Dawn' },
+  { id: 'day', label: 'Day' },
+  { id: 'sunset', label: 'Sunset' },
+  { id: 'night', label: 'Night' },
+];
+
+const WEATHER_OPTIONS: { id: WeatherMode; label: string }[] = [
+  { id: 'sunny', label: '☀️ Sunny' },
+  { id: 'petals', label: '🌸 Petals' },
+  { id: 'rain', label: '🌧️ Rain' },
+];
 
 export function SettingsModal() {
   const open = useGameStore((s) => s.settingsOpen);
@@ -27,6 +44,8 @@ export function SettingsModal() {
   const ambientVolume = useGameStore((s) => s.ambientVolume);
   const activeIslandId = useGameStore((s) => s.activeIslandId);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
+  const worldState = useGameStore((s) => s.worldState);
+  const timeOfDayMode = useGameStore((s) => s.timeOfDayMode);
   const syncMode = useGameStore((s) => s.syncMode);
   const realtimeConnected = useGameStore((s) => s.realtimeConnected);
   const userRole = useGameStore((s) => s.userRole);
@@ -40,6 +59,9 @@ export function SettingsModal() {
   const toggleAmbient = useGameStore((s) => s.toggleAmbient);
   const setMusicVolume = useGameStore((s) => s.setMusicVolume);
   const setAmbientVolume = useGameStore((s) => s.setAmbientVolume);
+  const setTimeOfDayMode = useGameStore((s) => s.setTimeOfDayMode);
+  const setWeatherMode = useGameStore((s) => s.setWeatherMode);
+  const setPhotoMode = useGameStore((s) => s.setPhotoMode);
   const setViewMode = useGameStore((s) => s.setViewMode);
   const signOut = useGameStore((s) => s.signOut);
   const resetAllProgress = useGameStore((s) => s.resetAllProgress);
@@ -97,6 +119,82 @@ export function SettingsModal() {
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </button>
+
+          {/* Postcard Photo Mode Shortcut */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setPhotoMode(true);
+            }}
+            className="font-display flex w-full items-center justify-between rounded-full border border-[#F2D2DF] bg-[#FFF5F8] px-4 py-2 text-xs font-bold text-[#B84573] transition hover:bg-[#FFE9F2] active:scale-[0.98]"
+          >
+            <span className="flex items-center gap-2">
+              <Camera className="h-3.5 w-3.5" />
+              <span>📸 Postcard Photo Mode</span>
+            </span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </button>
+
+          {/* Sky & Weather Card */}
+          <div className="flex flex-col gap-2 rounded-2xl border border-[#F4E3EC] bg-[#FFF8FA] p-2.5">
+            <div className="flex items-center gap-1.5 px-0.5">
+              <CloudSun className="h-3.5 w-3.5 text-[#D65A8A]" />
+              <span className="font-display text-xs font-semibold text-[#4A3846]">
+                Sky &amp; Weather
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Time of Day"
+              className="grid grid-cols-5 gap-1 rounded-full bg-[#F7EBF1] p-1"
+            >
+              {TIME_OF_DAY_OPTIONS.map((opt) => {
+                const active = timeOfDayMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTimeOfDayMode(opt.id)}
+                    className={`font-display rounded-full py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                      active
+                        ? 'bg-[#D65A8A] text-white shadow-[0_3px_10px_rgba(214,90,138,0.28)]'
+                        : 'text-[#6E5968] hover:bg-white/70'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Island Weather"
+              className="grid grid-cols-3 gap-1 rounded-full bg-[#F7EBF1] p-1"
+            >
+              {WEATHER_OPTIONS.map((opt) => {
+                const active = worldState.weather === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setWeatherMode(opt.id)}
+                    className={`font-display rounded-full py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                      active
+                        ? 'bg-[#D65A8A] text-white shadow-[0_3px_10px_rgba(214,90,138,0.28)]'
+                        : 'text-[#6E5968] hover:bg-white/70'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Local Offline Dev Character Switcher */}
           {syncMode === 'local' && (

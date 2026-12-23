@@ -5,10 +5,11 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
-import type { SpeechBubbleState } from '../types/game';
+import type { SpeechBubbleState, TimeOfDay } from '../types/game';
 import { AvatarRig } from './AvatarRig';
 import { CottageInterior } from './CottageInterior';
 import { IslandWorld } from './IslandWorld';
+import { getSkyColors, resolveTimeOfDay, SkyWeather } from './SkyWeather';
 
 const EMOTE_ONLY_TEXTS = new Set(['👋', '❤️', '✨', '☕', '🐻', '🐶']);
 
@@ -103,10 +104,10 @@ function IslandOrbitControls() {
   useFrame(() => {
     const controls = controlsRef.current;
     if (!controls) return;
-    // Gently clamp pan target so the player can explore the wider island without losing it
-    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -3.9, 3.9);
+    // Gently clamp pan target so players can pan smoothly over to both Bridge Islets
+    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -9.2, 9.2);
     controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.3, 1.15);
-    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -3.9, 3.9);
+    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -5.5, 7.8);
   });
 
   return (
@@ -120,7 +121,7 @@ function IslandOrbitControls() {
       panSpeed={0.55}
       zoomSpeed={0.65}
       minDistance={5.4}
-      maxDistance={15.8}
+      maxDistance={18.8}
       minPolarAngle={Math.PI * 0.2}
       maxPolarAngle={Math.PI * 0.43}
       enablePan
@@ -191,6 +192,11 @@ export function IslandCanvas() {
   const speechBubbles = useGameStore((s) => s.speechBubbles);
   const localEmote = useGameStore((s) => s.localEmote);
   const localEmoteNonce = useGameStore((s) => s.localEmoteNonce);
+  const worldState = useGameStore((s) => s.worldState);
+  const timeOfDayMode = useGameStore((s) => s.timeOfDayMode);
+  const localSitSpot = useGameStore((s) => s.localSitSpot);
+  const localCoupleInteraction = useGameStore((s) => s.localCoupleInteraction);
+  const localCoupleNonce = useGameStore((s) => s.localCoupleNonce);
 
   const localOverlayRef = useRef<HTMLDivElement | null>(null);
   const peerOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -198,6 +204,25 @@ export function IslandCanvas() {
   const island = useMemo(
     () => ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0],
     [activeIslandId]
+  );
+
+  // Re-evaluate automatic time-of-day every 60 seconds when timeOfDayMode === 'auto'
+  const [autoTod, setAutoTod] = useState<TimeOfDay>(() => resolveTimeOfDay('auto'));
+  useEffect(() => {
+    if (timeOfDayMode !== 'auto') return;
+    setAutoTod(resolveTimeOfDay('auto'));
+    const timer = window.setInterval(() => {
+      setAutoTod(resolveTimeOfDay('auto'));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [timeOfDayMode]);
+
+  const tod: TimeOfDay =
+    timeOfDayMode === 'auto' ? autoTod : resolveTimeOfDay(timeOfDayMode);
+
+  const sky = useMemo(
+    () => getSkyColors(island.palette, tod, worldState.weather),
+    [island.palette, tod, worldState.weather]
   );
 
   const isCottage = sceneLocation === 'cottage';
@@ -219,19 +244,21 @@ export function IslandCanvas() {
     <div
       className="canvas-touch-lock fixed inset-0 h-[100dvh] w-full"
       style={{
-        backgroundColor: isCottage ? '#FFF1F5' : island.palette.skyTop,
+        backgroundColor: isCottage ? '#FFF1F5' : sky.skyTop,
         background: isCottage
           ? 'linear-gradient(180deg, #FFF7FA 0%, #FFF1F5 58%, #FDE8EF 100%)'
-          : `linear-gradient(180deg, ${island.palette.skyTop} 0%, ${island.palette.skyBottom} 68%)`,
+          : `linear-gradient(180deg, ${sky.skyTop} 0%, ${sky.skyBottom} 68%)`,
       }}
     >
       <Canvas
+        id="cloudberry-canvas"
         dpr={[1, 2]}
-        camera={{ position: [0.35, 6.7, 11.6], fov: 40, near: 0.1, far: 85 }}
+        camera={{ position: [0.35, 6.7, 11.6], fov: 40, near: 0.1, far: 95 }}
         gl={{
           antialias: true,
           alpha: true,
           powerPreference: 'high-performance',
+          preserveDrawingBuffer: true,
         }}
       >
         {isCottage ? (
@@ -266,6 +293,9 @@ export function IslandCanvas() {
               equippedOverride={localEquipped}
               emote={localEmote}
               emoteNonce={localEmoteNonce}
+              sitSpot={localSitSpot}
+              coupleInteraction={localCoupleInteraction}
+              coupleNonce={localCoupleNonce}
               overlayRef={localOverlayRef}
             />
             {showPeerInCottage && (
@@ -278,6 +308,9 @@ export function IslandCanvas() {
                 equippedOverride={peerEquipped}
                 emote={peerPresence.emote}
                 emoteNonce={peerPresence.emoteNonce}
+                sitSpot={peerPresence.sitSpot}
+                coupleInteraction={peerPresence.coupleInteraction}
+                coupleNonce={peerPresence.coupleNonce}
                 overlayRef={peerOverlayRef}
               />
             )}
@@ -286,13 +319,22 @@ export function IslandCanvas() {
           </>
         ) : (
           <>
-            <fog attach="fog" args={[island.palette.fog, 18, 44]} />
+            <fog attach="fog" args={[sky.fog, 18, 48]} />
 
-            {/* Soft pastel hemisphere + warm sun & sky fill lighting */}
-            <hemisphereLight args={['#FFF8FC', '#C8E9D1', 1.3]} />
-            <directionalLight position={[6, 10, 7]} intensity={1.15} color="#FFF3E4" />
-            <directionalLight position={[-6, 5, -6]} intensity={0.48} color="#D4ECFF" />
+            {/* Dynamic real-time sky & weather lighting */}
+            <hemisphereLight args={[sky.hemiSky, sky.hemiGround, sky.hemiIntensity]} />
+            <directionalLight
+              position={[6, 10, 7]}
+              intensity={sky.sunIntensity}
+              color={sky.sunColor}
+            />
+            <directionalLight
+              position={[-6, 5, -6]}
+              intensity={tod === 'night' ? 0.34 : 0.48}
+              color={tod === 'night' ? '#8FA8E8' : '#D4ECFF'}
+            />
 
+            <SkyWeather palette={island.palette} tod={tod} weather={worldState.weather} />
             <IslandWorld />
             <AvatarRig
               key={`island-local-${localRole}`}
@@ -301,6 +343,9 @@ export function IslandCanvas() {
               equippedOverride={localEquipped}
               emote={localEmote}
               emoteNonce={localEmoteNonce}
+              sitSpot={localSitSpot}
+              coupleInteraction={localCoupleInteraction}
+              coupleNonce={localCoupleNonce}
               overlayRef={localOverlayRef}
             />
             {showPeerOnIsland && (
@@ -313,6 +358,9 @@ export function IslandCanvas() {
                 equippedOverride={peerEquipped}
                 emote={peerPresence.emote}
                 emoteNonce={peerPresence.emoteNonce}
+                sitSpot={peerPresence.sitSpot}
+                coupleInteraction={peerPresence.coupleInteraction}
+                coupleNonce={peerPresence.coupleNonce}
                 overlayRef={peerOverlayRef}
               />
             )}

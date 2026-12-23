@@ -342,6 +342,9 @@ export interface PeerPresenceState {
   emote: HangoutEmote | null;
   emoteNonce: number;
   lastSeenAt: number;
+  sitSpot?: SitSpotId | null;
+  coupleInteraction?: CoupleInteractionType | null;
+  coupleNonce?: number;
 }
 
 export interface SpeechBubbleState {
@@ -356,6 +359,62 @@ export interface RewardToast {
   message: string;
   starsDelta?: number;
   pearlsDelta?: number;
+}
+
+export type SitSpotId =
+  | 'picnic-left'
+  | 'picnic-right'
+  | 'bridge'
+  | 'cottage-bed'
+  | 'cottage-tea'
+  | 'hotspring-left'
+  | 'hotspring-right';
+
+export type TimeOfDay = 'dawn' | 'day' | 'sunset' | 'night';
+
+export type TimeOfDayMode = 'auto' | TimeOfDay;
+
+export type WeatherMode = 'sunny' | 'petals' | 'rain';
+
+export type GardenSeedId = 'cloudberry-rose' | 'moon-lily' | 'matcha-clover';
+
+export interface GardenPlotState {
+  plotIndex: number;
+  seedId: GardenSeedId | null;
+  stage: 0 | 1 | 2 | 3; // 0=empty/seed, 1=sprout, 2=bud, 3=full bloom
+  lastWateredAt: number;
+}
+
+export type IsletId = 'hot-spring' | 'cafe-deck';
+
+export type CoupleInteractionType = 'hug' | 'high-five' | 'share-tea';
+
+export type FishingPhase = 'idle' | 'casting' | 'waiting' | 'biting' | 'caught';
+
+export interface FishItem {
+  id: string;
+  name: string;
+  emoji: string;
+  rarity: ItemRarity;
+  starReward: number;
+  pearlReward: number;
+  description: string;
+}
+
+export interface FishingState {
+  phase: FishingPhase;
+  lastCatch: FishItem | null;
+  coopBonus: boolean;
+}
+
+export interface WorldExpansionState {
+  gardenPlots: GardenPlotState[];
+  unlockedIslets: IsletId[];
+  foragedDate: string;
+  foragedSpotIds: string[];
+  weather: WeatherMode;
+  fishCaughtCount: number;
+  treatsCraftedCount: number;
 }
 
 export interface PersistedGameState {
@@ -376,6 +435,7 @@ export interface PersistedGameState {
   cottageState: CottageState;
   mailboxMessages: MailboxMessage[];
   chatMessages: ChatMessage[];
+  worldState: WorldExpansionState;
   partnerMode: boolean;
   partnerName: string;
   soundEnabled: boolean;

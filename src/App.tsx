@@ -3,18 +3,31 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { ActiveQuestCard } from './components/ActiveQuestCard';
 import { AmbientAudioController } from './components/AmbientAudioController';
 import { BottomDock } from './components/BottomDock';
+import { CafeModal } from './components/CafeModal';
 import { ChatDrawer } from './components/ChatDrawer';
 import { ConfettiBurst } from './components/ConfettiBurst';
 import { CottageDecorSheet } from './components/CottageDecorSheet';
+import { FishingOverlay } from './components/FishingOverlay';
+import { GardenModal } from './components/GardenModal';
 import { LoginScreen } from './components/LoginScreen';
 import { MailboxModal } from './components/MailboxModal';
 import { PartnerModeView } from './components/PartnerModeView';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { RewardToastBanner } from './components/RewardToastBanner';
 import { SettingsModal } from './components/SettingsModal';
 import { TabSheet } from './components/TabSheet';
 import { TopHud } from './components/TopHud';
+import { SIT_SPOTS } from './data/worldCatalog';
 import { IslandCanvas } from './scene/IslandCanvas';
 import { getViewModeFromUrl, useGameStore } from './store/useGameStore';
+import type { CoupleInteractionType } from './types/game';
+import { playCozyChime } from './utils/sound';
+
+const COUPLE_ACTIONS: { id: CoupleInteractionType; emoji: string; label: string }[] = [
+  { id: 'hug', emoji: '🤗', label: 'Hug' },
+  { id: 'high-five', emoji: '🐾', label: 'High-Five' },
+  { id: 'share-tea', emoji: '☕', label: 'Tea' },
+];
 
 export function App() {
   const hydrate = useGameStore((s) => s.hydrate);
@@ -30,6 +43,12 @@ export function App() {
   const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const chatOpen = useGameStore((s) => s.chatOpen);
   const unreadChatCount = useGameStore((s) => s.unreadChatCount);
+  const photoMode = useGameStore((s) => s.photoMode);
+  const localSitSpot = useGameStore((s) => s.localSitSpot);
+  const fishing = useGameStore((s) => s.fishing);
+  const peerPresence = useGameStore((s) => s.peerPresence);
+  const avatarTarget = useGameStore((s) => s.avatarTarget);
+  const soundEnabled = useGameStore((s) => s.soundEnabled);
   const setViewMode = useGameStore((s) => s.setViewMode);
   const enterCottage = useGameStore((s) => s.enterCottage);
   const exitCottage = useGameStore((s) => s.exitCottage);
@@ -37,6 +56,12 @@ export function App() {
   const toggleLamp = useGameStore((s) => s.toggleLamp);
   const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
   const setChatOpen = useGameStore((s) => s.setChatOpen);
+  const standUp = useGameStore((s) => s.standUp);
+  const startFishing = useGameStore((s) => s.startFishing);
+  const setGardenOpen = useGameStore((s) => s.setGardenOpen);
+  const setCafeOpen = useGameStore((s) => s.setCafeOpen);
+  const setPhotoMode = useGameStore((s) => s.setPhotoMode);
+  const triggerCoupleInteraction = useGameStore((s) => s.triggerCoupleInteraction);
 
   const [visitedPartnerView, setVisitedPartnerView] = useState(
     () => getViewModeFromUrl() === 'partner'
@@ -116,6 +141,17 @@ export function App() {
 
   const unreadMailCount = mailboxMessages.filter((m) => !m.claimed).length;
 
+  const showCoupleBar =
+    !photoMode &&
+    peerPresence.online &&
+    peerPresence.sceneLocation === sceneLocation &&
+    Math.hypot(
+      avatarTarget[0] - peerPresence.position[0],
+      avatarTarget[2] - peerPresence.position[2]
+    ) < 2.8;
+
+  const activeSitLabel = localSitSpot ? SIT_SPOTS[localSitSpot]?.label : null;
+
   const handleToggleChat = () => {
     if (!chatOpen && decorateMode) {
       setDecorateMode(false);
@@ -130,6 +166,18 @@ export function App() {
     setDecorateMode(!decorateMode);
   };
 
+  const handleStartFishing = () => {
+    if (chatOpen) {
+      setChatOpen(false);
+    }
+    startFishing();
+  };
+
+  const handleCoupleAction = (kind: CoupleInteractionType) => {
+    triggerCoupleInteraction(kind);
+    playCozyChime(soundEnabled);
+  };
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
       {/* Procedural Chill Music & Ambient Soundscape Engine */}
@@ -138,169 +186,263 @@ export function App() {
       {/* 3D Interactive Pastel Island World or Cottage Interior */}
       <IslandCanvas />
 
-      {/* Top Floating HUD */}
-      <TopHud />
-
       {/* Confetti & Sparkle Overlay */}
       <ConfettiBurst />
 
-      {/* Bottom Floating Stack (Toast, Context Quick Pills, Active Quest / Tab / Cottage Decor, Bottom Dock) */}
-      <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2 px-3"
-        style={{
-          paddingBottom: 'calc(var(--safe-bottom) + 12px)',
-          paddingLeft: 'calc(var(--safe-left) + 12px)',
-          paddingRight: 'calc(var(--safe-right) + 12px)',
-        }}
-      >
-        <RewardToastBanner />
+      {photoMode ? (
+        <PhotoModeOverlay />
+      ) : (
+        <>
+          {/* Top Floating HUD */}
+          <TopHud />
 
-        {showReturnToPartner &&
-          sceneLocation === 'island' &&
-          activeTab === 'explore' &&
-          !chatOpen && (
-            <button
-              type="button"
-              onClick={() => setViewMode('partner')}
-              className="pointer-events-auto cozy-pill font-display inline-flex items-center gap-1 px-3 py-1 text-[11.5px] font-semibold text-[#B84573] transition hover:bg-[#FFF5F8] active:scale-95"
-            >
-              ← Partner Manager
-            </button>
-          )}
+          {/* Bottom Floating Stack (Toast, Proximity Couple Bar, Context Quick Pills, Active Quest / Tab / Cottage Decor / Fishing, Bottom Dock) */}
+          <div
+            className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2 px-3"
+            style={{
+              paddingBottom: 'calc(var(--safe-bottom) + 12px)',
+              paddingLeft: 'calc(var(--safe-left) + 12px)',
+              paddingRight: 'calc(var(--safe-right) + 12px)',
+            }}
+          >
+            <RewardToastBanner />
 
-        {/* Island Quick-Action Pill Row (Cottage + Mailbox + Chat) */}
-        {sceneLocation === 'island' && activeTab === 'explore' && (
-          <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
-            <button
-              type="button"
-              onClick={enterCottage}
-              className="cozy-pill font-display inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-            >
-              <span aria-hidden="true">🏠</span>
-              <span>Cottage</span>
-            </button>
+            {/* 2-Player Proximity Couple Bar */}
+            {showCoupleBar && (
+              <div
+                role="group"
+                aria-label="Couple Interactions"
+                className="pointer-events-auto cozy-pill animate-pop-in flex max-w-[366px] items-center gap-1 px-2 py-1"
+              >
+                {COUPLE_ACTIONS.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    onClick={() => handleCoupleAction(action.id)}
+                    className="font-display inline-flex items-center gap-1 rounded-full bg-[#FFF2F7] px-2.5 py-1 text-[11px] font-bold text-[#B84573] transition hover:bg-[#FFE3EE] active:scale-95"
+                  >
+                    <span aria-hidden="true">{action.emoji}</span>
+                    <span>{action.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setMailboxOpen(true)}
-              className="cozy-pill font-display inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-            >
-              <span aria-hidden="true">💌</span>
-              <span>Mailbox</span>
-              {unreadMailCount > 0 && (
-                <span
-                  aria-label={`${unreadMailCount} unread`}
-                  className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[10px] leading-none font-extrabold text-white shadow-2xs"
+            {showReturnToPartner &&
+              sceneLocation === 'island' &&
+              activeTab === 'explore' &&
+              fishing.phase === 'idle' &&
+              !chatOpen && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('partner')}
+                  className="pointer-events-auto cozy-pill font-display inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-[#B84573] transition hover:bg-[#FFF5F8] active:scale-95"
                 >
-                  {unreadMailCount}
-                </span>
+                  ← Partner Manager
+                </button>
               )}
-            </button>
 
-            <button
-              type="button"
-              onClick={handleToggleChat}
-              aria-pressed={chatOpen}
-              className={`font-display inline-flex items-center gap-1.5 rounded-full border-2 px-3 py-1.5 text-xs font-bold transition active:scale-95 ${
-                chatOpen
-                  ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
-                  : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
-              }`}
-            >
-              <span aria-hidden="true">💬</span>
-              <span>Chat</span>
-              {unreadChatCount > 0 && !chatOpen && (
-                <span
-                  aria-label={`${unreadChatCount} unread messages`}
-                  className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[10px] leading-none font-extrabold text-white shadow-2xs"
-                >
-                  {unreadChatCount}
-                </span>
+            {/* Island Quick-Action Pill Row */}
+            {sceneLocation === 'island' &&
+              activeTab === 'explore' &&
+              fishing.phase === 'idle' && (
+                <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
+                  {localSitSpot && (
+                    <button
+                      type="button"
+                      onClick={standUp}
+                      title={activeSitLabel ? `Stand up from ${activeSitLabel}` : 'Stand Up'}
+                      className="font-display inline-flex items-center gap-1 rounded-full border-2 border-white/95 bg-[#D65A8A] px-2.5 py-1 text-[11px] font-bold text-white shadow-[0_5px_14px_rgba(214,90,138,0.34)] transition hover:bg-[#C64D7C] active:scale-95"
+                    >
+                      <span aria-hidden="true">🪑</span>
+                      <span>Stand Up</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={enterCottage}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">🏠</span>
+                    <span>Cottage</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMailboxOpen(true)}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">💌</span>
+                    <span>Mailbox</span>
+                    {unreadMailCount > 0 && (
+                      <span
+                        aria-label={`${unreadMailCount} unread`}
+                        className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[9.5px] leading-none font-extrabold text-white shadow-2xs"
+                      >
+                        {unreadMailCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleChat}
+                    aria-pressed={chatOpen}
+                    className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                      chatOpen
+                        ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
+                        : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
+                    }`}
+                  >
+                    <span aria-hidden="true">💬</span>
+                    <span>Chat</span>
+                    {unreadChatCount > 0 && !chatOpen && (
+                      <span
+                        aria-label={`${unreadChatCount} unread messages`}
+                        className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[9.5px] leading-none font-extrabold text-white shadow-2xs"
+                      >
+                        {unreadChatCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleStartFishing}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">🎣</span>
+                    <span>Fish</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGardenOpen(true)}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">🌱</span>
+                    <span>Garden</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCafeOpen(true)}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">☕</span>
+                    <span>Bridges</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPhotoMode(true)}
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                  >
+                    <span aria-hidden="true">📸</span>
+                    <span>Photo</span>
+                  </button>
+                </div>
               )}
-            </button>
+
+            {/* Cottage Action Row (Stand Up, Outside, Decorate Toggle, Lamp Toggle, Chat) */}
+            {sceneLocation === 'cottage' && (
+              <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
+                {localSitSpot && (
+                  <button
+                    type="button"
+                    onClick={standUp}
+                    title={activeSitLabel ? `Stand up from ${activeSitLabel}` : 'Stand Up'}
+                    className="font-display inline-flex items-center gap-1 rounded-full border-2 border-white/95 bg-[#D65A8A] px-2.5 py-1 text-[11px] font-bold text-white shadow-[0_5px_14px_rgba(214,90,138,0.34)] transition hover:bg-[#C64D7C] active:scale-95"
+                  >
+                    <span aria-hidden="true">🪑</span>
+                    <span>Stand Up</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={exitCottage}
+                  className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                >
+                  <span>← Outside</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleDecorate}
+                  aria-pressed={decorateMode}
+                  className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                    decorateMode
+                      ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
+                      : 'cozy-pill text-[#B84573] hover:bg-[#FFF5F8]'
+                  }`}
+                >
+                  <span aria-hidden="true">✨</span>
+                  <span>Decorate</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleLamp}
+                  aria-pressed={cottageState.lampOn}
+                  className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                    cottageState.lampOn
+                      ? 'border-white/95 bg-[#FFF6DF]/95 text-[#9A6A1E] shadow-[0_6px_16px_rgba(196,154,68,0.18)]'
+                      : 'cozy-pill text-[#7E6978]'
+                  }`}
+                >
+                  <span aria-hidden="true">💡</span>
+                  <span>Lamp</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleChat}
+                  aria-pressed={chatOpen}
+                  className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                    chatOpen
+                      ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
+                      : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
+                  }`}
+                >
+                  <span aria-hidden="true">💬</span>
+                  <span>Chat</span>
+                  {unreadChatCount > 0 && !chatOpen && (
+                    <span
+                      aria-label={`${unreadChatCount} unread messages`}
+                      className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[9.5px] leading-none font-extrabold text-white shadow-2xs"
+                    >
+                      {unreadChatCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+
+            <div className="pointer-events-auto flex w-full flex-col items-center gap-2">
+              {chatOpen ? (
+                <ChatDrawer />
+              ) : sceneLocation === 'cottage' && decorateMode ? (
+                <CottageDecorSheet />
+              ) : (
+                <>
+                  <FishingOverlay />
+                  {fishing.phase === 'idle' &&
+                    (activeTab === 'explore' ? <ActiveQuestCard /> : <TabSheet />)}
+                  <BottomDock />
+                </>
+              )}
+            </div>
           </div>
-        )}
 
-        {/* Cottage Action Row (Outside, Decorate Toggle, Lamp Toggle, Chat) */}
-        {sceneLocation === 'cottage' && (
-          <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
-            <button
-              type="button"
-              onClick={exitCottage}
-              className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-            >
-              <span>← Outside</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleDecorate}
-              aria-pressed={decorateMode}
-              className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-3 py-1.5 text-[11.5px] font-bold transition active:scale-95 ${
-                decorateMode
-                  ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
-                  : 'cozy-pill text-[#B84573] hover:bg-[#FFF5F8]'
-              }`}
-            >
-              <span aria-hidden="true">✨</span>
-              <span>Decorate</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleLamp}
-              aria-pressed={cottageState.lampOn}
-              className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1.5 text-[11.5px] font-bold transition active:scale-95 ${
-                cottageState.lampOn
-                  ? 'border-white/95 bg-[#FFF6DF]/95 text-[#9A6A1E] shadow-[0_6px_16px_rgba(196,154,68,0.18)]'
-                  : 'cozy-pill text-[#7E6978]'
-              }`}
-            >
-              <span aria-hidden="true">💡</span>
-              <span>Lamp</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleChat}
-              aria-pressed={chatOpen}
-              className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1.5 text-[11.5px] font-bold transition active:scale-95 ${
-                chatOpen
-                  ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
-                  : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
-              }`}
-            >
-              <span aria-hidden="true">💬</span>
-              <span>Chat</span>
-              {unreadChatCount > 0 && !chatOpen && (
-                <span
-                  aria-label={`${unreadChatCount} unread messages`}
-                  className="inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[10px] leading-none font-extrabold text-white shadow-2xs"
-                >
-                  {unreadChatCount}
-                </span>
-              )}
-            </button>
-          </div>
-        )}
-
-        <div className="pointer-events-auto flex w-full flex-col items-center gap-2">
-          {chatOpen ? (
-            <ChatDrawer />
-          ) : sceneLocation === 'cottage' && decorateMode ? (
-            <CottageDecorSheet />
-          ) : (
-            <>
-              {activeTab === 'explore' ? <ActiveQuestCard /> : <TabSheet />}
-              <BottomDock />
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Modals */}
-      <MailboxModal />
-      <SettingsModal />
+          {/* Modals */}
+          <MailboxModal />
+          <GardenModal />
+          <CafeModal />
+          <SettingsModal />
+        </>
+      )}
     </main>
   );
 }

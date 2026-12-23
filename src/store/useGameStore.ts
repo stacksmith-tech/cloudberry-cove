@@ -19,6 +19,16 @@ import {
   STARTER_FURNITURE_IDS,
 } from '../data/furnitureCatalog';
 import {
+  CAFE_RECIPES,
+  FISH_CATALOG,
+  FORAGE_SPOTS,
+  GARDEN_SEEDS,
+  getLocalDateKey,
+  ISLET_CONFIGS,
+  sanitizeWorldState,
+  SIT_SPOTS,
+} from '../data/worldCatalog';
+import {
   createSyncAdapter,
   defaultSyncAdapter,
   isCloudSyncAdapter,
@@ -31,12 +41,19 @@ import {
 } from '../sync';
 import type {
   AuthStatus,
+  BagItem,
   ChatMessage,
   CottageSlotId,
   CottageState,
+  CoupleInteractionType,
   EquippedOutfit,
+  FishingPhase,
+  FishingState,
+  FishItem,
+  GardenSeedId,
   HangoutEmote,
   IslandId,
+  IsletId,
   MailboxMessage,
   MysteryBoxResult,
   NewQuestInput,
@@ -54,10 +71,14 @@ import type {
   RoomRole,
   SceneLocation,
   SendPartnerMailInput,
+  SitSpotId,
   SpeechBubbleState,
   SyncMode,
   TabId,
+  TimeOfDayMode,
   ViewMode,
+  WeatherMode,
+  WorldExpansionState,
 } from '../types/game';
 
 export interface GameStore extends PersistedGameState {
@@ -85,6 +106,16 @@ export interface GameStore extends PersistedGameState {
   speechBubbles: Record<RoomRole, SpeechBubbleState | null>;
   localEmote: HangoutEmote | null;
   localEmoteNonce: number;
+
+  // Phase 7 Living Cozy World, Sit Spots, Fishing, Garden, Café & Photo Mode state
+  timeOfDayMode: TimeOfDayMode;
+  localSitSpot: SitSpotId | null;
+  localCoupleInteraction: CoupleInteractionType | null;
+  localCoupleNonce: number;
+  fishing: FishingState;
+  gardenOpen: boolean;
+  cafeOpen: boolean;
+  photoMode: boolean;
 
   // Ephemeral UI & 3D runtime state
   hydrated: boolean;
@@ -165,6 +196,26 @@ export interface GameStore extends PersistedGameState {
   sendChatMessage: (text: string) => void;
   sendEmote: (emote: HangoutEmote) => void;
 
+  // Phase 7 Living World, Sit Spots, Forage, Garden, Islets, Café, Fishing & Photo Mode actions
+  sitAtSpot: (spotId: SitSpotId) => void;
+  standUp: () => void;
+  forageSpot: (spotId: string) => boolean;
+  plantGardenSeed: (plotIndex: number, seedId: GardenSeedId) => boolean;
+  waterGardenPlot: (plotIndex: number) => boolean;
+  harvestGardenPlot: (plotIndex: number) => boolean;
+  unlockIslet: (isletId: IsletId) => boolean;
+  craftCafeTreat: (recipeId: string) => boolean;
+  startFishing: () => void;
+  setFishingPhase: (phase: FishingPhase) => void;
+  reelFish: () => FishItem | null;
+  cancelFishing: () => void;
+  triggerCoupleInteraction: (kind: CoupleInteractionType) => void;
+  setWeatherMode: (mode: WeatherMode) => void;
+  setTimeOfDayMode: (mode: TimeOfDayMode) => void;
+  setGardenOpen: (open: boolean) => void;
+  setCafeOpen: (open: boolean) => void;
+  setPhotoMode: (open: boolean) => void;
+
   dismissToast: () => void;
   resetAllProgress: () => Promise<void>;
 }
@@ -186,7 +237,39 @@ const EMOTE_BUBBLE_TEXT: Record<HangoutEmote, string> = {
   chill: '☕',
 };
 
+const COUPLE_INTERACTION_META: Record<
+  CoupleInteractionType,
+  { bubble: string; toast: string; emote: HangoutEmote }
+> = {
+  hug: { bubble: '🤗 Cozy Hug!', toast: 'Shared a warm cozy hug! 🤗', emote: 'heart' },
+  'high-five': { bubble: '🐾 High-Five!', toast: 'Cozy high-five! 🐾', emote: 'jump' },
+  'share-tea': { bubble: '☕ Tea Together!', toast: 'Shared a warm cup of tea! ☕', emote: 'chill' },
+};
+
+const IDLE_FISHING_STATE: FishingState = {
+  phase: 'idle',
+  lastCatch: null,
+  coopBonus: false,
+};
+
 const VALID_EMOTES = new Set<HangoutEmote>(['wave', 'heart', 'jump', 'chill']);
+const VALID_TIME_OF_DAY_MODES = new Set<TimeOfDayMode>([
+  'auto',
+  'dawn',
+  'day',
+  'sunset',
+  'night',
+]);
+
+function addItemToBag(bagItems: BagItem[], item: Omit<BagItem, 'count'>): BagItem[] {
+  const existing = bagItems.find((entry) => entry.id === item.id);
+  if (existing) {
+    return bagItems.map((entry) =>
+      entry.id === item.id ? { ...entry, count: entry.count + 1 } : entry
+    );
+  }
+  return [...bagItems, { ...item, count: 1 }];
+}
 
 function getActivePersonaRole(state: {
   syncMode: SyncMode;
@@ -207,6 +290,9 @@ function createDefaultPeerPresence(peerRole: RoomRole, partnerName: string): Pee
     emote: null,
     emoteNonce: 0,
     lastSeenAt: 0,
+    sitSpot: null,
+    coupleInteraction: null,
+    coupleNonce: 0,
   };
 }
 
@@ -496,6 +582,7 @@ function sanitizePlayerStateFields(src: Record<string, unknown>) {
       : defaults.bagItems,
     cottageState: sanitizeCottageState(src.cottageState),
     mailboxMessages: sanitizeMailboxMessages(src.mailboxMessages),
+    worldState: sanitizeWorldState(src.worldState),
     partnerMode: typeof src.partnerMode === 'boolean' ? src.partnerMode : defaults.partnerMode,
     partnerName:
       typeof src.partnerName === 'string' && src.partnerName.trim()
@@ -513,7 +600,7 @@ function migratePersistedState(raw: unknown): PersistedGameState {
   const fields = sanitizePlayerStateFields(src);
 
   return {
-    version: 4,
+    version: 5,
     ...fields,
     quests:
       Array.isArray(src.quests) && src.quests.length > 0
@@ -527,7 +614,7 @@ function migratePersistedState(raw: unknown): PersistedGameState {
 
 function extractPersisted(state: GameStore): PersistedGameState {
   return {
-    version: 4,
+    version: 5,
     stars: state.stars,
     pearls: state.pearls,
     level: state.level,
@@ -544,6 +631,7 @@ function extractPersisted(state: GameStore): PersistedGameState {
     cottageState: state.cottageState,
     mailboxMessages: state.mailboxMessages,
     chatMessages: state.chatMessages,
+    worldState: state.worldState,
     partnerMode: state.partnerMode,
     partnerName: state.partnerName,
     soundEnabled: state.soundEnabled,
@@ -607,6 +695,29 @@ export function getActiveQuest(
 }
 
 const AUDIO_PREFS_KEY = 'cloudberry_audio_prefs_v1';
+const TIME_OF_DAY_PREF_KEY = 'cloudberry_tod_mode_v1';
+
+function loadLocalTimeOfDayMode(): TimeOfDayMode {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = window.localStorage.getItem(TIME_OF_DAY_PREF_KEY);
+    if (raw && VALID_TIME_OF_DAY_MODES.has(raw as TimeOfDayMode)) {
+      return raw as TimeOfDayMode;
+    }
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function saveLocalTimeOfDayMode(mode: TimeOfDayMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TIME_OF_DAY_PREF_KEY, mode);
+  } catch {
+    // Ignore Safari private browsing restrictions
+  }
+}
 
 interface LocalAudioPrefs {
   musicEnabled: boolean;
@@ -655,6 +766,7 @@ function saveLocalAudioPrefs(prefs: LocalAudioPrefs): void {
 }
 
 const initialAudioPrefs = loadLocalAudioPrefs();
+const initialTimeOfDayMode = loadLocalTimeOfDayMode();
 const initial = createInitialPersistedState();
 const initialConfiguredSupabase = isSupabaseConfigured();
 
@@ -685,6 +797,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       position?: [number, number, number];
       emote?: HangoutEmote | null;
       emoteNonce?: number;
+      sitSpot?: SitSpotId | null;
+      coupleInteraction?: CoupleInteractionType | null;
+      coupleNonce?: number;
     },
     alsoTrackPresence = false
   ) => {
@@ -697,6 +812,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     const sceneLocation = override?.sceneLocation ?? state.sceneLocation;
     const islandId = override?.islandId ?? state.activeIslandId;
     const position = override?.position ?? state.avatarTarget;
+    const sitSpot = override?.sitSpot !== undefined ? override.sitSpot : state.localSitSpot;
 
     void cloud.adapter.broadcastHangout({
       role,
@@ -704,8 +820,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       sceneLocation,
       islandId,
       position,
+      sitSpot,
       emote: override?.emote ?? null,
       emoteNonce: override?.emoteNonce,
+      coupleInteraction: override?.coupleInteraction ?? null,
+      coupleNonce: override?.coupleNonce,
     });
 
     if (alsoTrackPresence) {
@@ -715,6 +834,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         sceneLocation,
         islandId,
         position,
+        sitSpot,
       });
     }
   };
@@ -869,6 +989,46 @@ export const useGameStore = create<GameStore>((set, get) => {
               ? (payload.emoteNonce as number)
               : prev.peerPresence.emoteNonce;
 
+            const hasNewCouple =
+              Boolean(payload.coupleInteraction) &&
+              typeof payload.coupleNonce === 'number' &&
+              payload.coupleNonce !== (prev.peerPresence.coupleNonce ?? 0);
+            const nextCoupleInteraction = hasNewCouple
+              ? (payload.coupleInteraction ?? null)
+              : (prev.peerPresence.coupleInteraction ?? null);
+            const nextCoupleNonce = hasNewCouple
+              ? (payload.coupleNonce as number)
+              : (prev.peerPresence.coupleNonce ?? 0);
+
+            const nextSitSpot =
+              payload.sitSpot !== undefined
+                ? payload.sitSpot
+                : (prev.peerPresence.sitSpot ?? null);
+
+            let nextSpeechBubbles = prev.speechBubbles;
+            if (hasNewCouple && payload.coupleInteraction) {
+              const meta = COUPLE_INTERACTION_META[payload.coupleInteraction];
+              nextSpeechBubbles = {
+                ...prev.speechBubbles,
+                [payload.role]: {
+                  text: meta.bubble,
+                  emote: meta.emote,
+                  expiresAt: now + 3800,
+                  nonce: ++speechBubbleSeq,
+                },
+              };
+            } else if (hasNewEmote && payload.emote) {
+              nextSpeechBubbles = {
+                ...prev.speechBubbles,
+                [payload.role]: {
+                  text: EMOTE_BUBBLE_TEXT[payload.emote],
+                  emote: payload.emote,
+                  expiresAt: now + 3500,
+                  nonce: ++speechBubbleSeq,
+                },
+              };
+            }
+
             return {
               peerPresence: {
                 role: payload.role,
@@ -881,19 +1041,11 @@ export const useGameStore = create<GameStore>((set, get) => {
                 emote: nextEmote,
                 emoteNonce: nextEmoteNonce,
                 lastSeenAt: now,
+                sitSpot: nextSitSpot,
+                coupleInteraction: nextCoupleInteraction,
+                coupleNonce: nextCoupleNonce,
               },
-              speechBubbles:
-                hasNewEmote && payload.emote
-                  ? {
-                      ...prev.speechBubbles,
-                      [payload.role]: {
-                        text: EMOTE_BUBBLE_TEXT[payload.emote],
-                        emote: payload.emote,
-                        expiresAt: now + 3500,
-                        nonce: ++speechBubbleSeq,
-                      },
-                    }
-                  : prev.speechBubbles,
+              speechBubbles: nextSpeechBubbles,
             };
           });
         },
@@ -918,6 +1070,10 @@ export const useGameStore = create<GameStore>((set, get) => {
                 sceneLocation: peer.sceneLocation,
                 islandId: peer.islandId,
                 position: peer.position,
+                sitSpot:
+                  peer.sitSpot !== undefined
+                    ? peer.sitSpot
+                    : (prev.peerPresence.sitSpot ?? null),
                 lastSeenAt: Date.now(),
               },
             };
@@ -934,6 +1090,7 @@ export const useGameStore = create<GameStore>((set, get) => {
               sceneLocation: currentState.sceneLocation,
               islandId: currentState.activeIslandId,
               position: currentState.avatarTarget,
+              sitSpot: currentState.localSitSpot,
             });
           }
         },
@@ -998,6 +1155,15 @@ export const useGameStore = create<GameStore>((set, get) => {
     speechBubbles: { player: null, partner: null },
     localEmote: null,
     localEmoteNonce: 0,
+
+    timeOfDayMode: initialTimeOfDayMode,
+    localSitSpot: null,
+    localCoupleInteraction: null,
+    localCoupleNonce: 0,
+    fishing: { ...IDLE_FISHING_STATE },
+    gardenOpen: false,
+    cafeOpen: false,
+    photoMode: false,
 
     hydrated: false,
     activeTab: 'explore',
@@ -1124,7 +1290,7 @@ export const useGameStore = create<GameStore>((set, get) => {
               : prev.peerPresence,
           hydrated: true,
         }));
-        if (loaded.version !== 4) {
+        if (loaded.version !== 5) {
           persistLocal(get());
         }
       } else {
@@ -1209,6 +1375,13 @@ export const useGameStore = create<GameStore>((set, get) => {
           speechBubbles: { player: null, partner: null },
           decorateMode: false,
           selectedCottageSlot: null,
+          localSitSpot: null,
+          localCoupleInteraction: null,
+          localCoupleNonce: 0,
+          fishing: { ...IDLE_FISHING_STATE },
+          gardenOpen: false,
+          cafeOpen: false,
+          photoMode: false,
           toast: pushToast('Signed out cleanly.'),
         });
         return;
@@ -1228,6 +1401,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         islandPickerOpen: false,
         mailboxOpen: false,
         chatOpen: false,
+        gardenOpen: false,
+        cafeOpen: false,
+        photoMode: false,
       });
     },
 
@@ -1237,6 +1413,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         islandPickerOpen: false,
         settingsOpen: false,
         mailboxOpen: false,
+        gardenOpen: false,
+        cafeOpen: false,
+        photoMode: false,
         ...(tab !== 'explore' ? { chatOpen: false } : {}),
       }),
 
@@ -1245,7 +1424,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         settingsOpen: open,
         islandPickerOpen: false,
         mailboxOpen: false,
-        ...(open ? { chatOpen: false } : {}),
+        ...(open ? { chatOpen: false, gardenOpen: false, cafeOpen: false, photoMode: false } : {}),
       }),
 
     setIslandPickerOpen: (open) =>
@@ -1253,19 +1432,20 @@ export const useGameStore = create<GameStore>((set, get) => {
         islandPickerOpen: open,
         settingsOpen: false,
         mailboxOpen: false,
-        ...(open ? { chatOpen: false } : {}),
+        ...(open ? { chatOpen: false, gardenOpen: false, cafeOpen: false, photoMode: false } : {}),
       }),
 
     setAvatarTarget: (target) => {
       set((prev) => ({
         avatarTarget: target,
+        localSitSpot: null,
         walkMarker: {
           x: target[0],
           z: target[2],
           nonce: (prev.walkMarker?.nonce ?? 0) + 1,
         },
       }));
-      publishLocalHangout({ position: target }, true);
+      publishLocalHangout({ position: target, sitSpot: null }, true);
     },
 
     togglePartnerMode: () => {
@@ -1877,12 +2057,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       set({
         activeIslandId: islandId,
         islandPickerOpen: false,
+        localSitSpot: null,
+        fishing: { ...IDLE_FISHING_STATE },
         avatarTarget: [0, 0, 1.35],
         updatedAt: Date.now(),
         toast: pushToast(`Flew to ${ISLANDS.find((i) => i.id === islandId)?.name ?? islandId}!`),
       });
 
-      publishLocalHangout({ islandId, position: [0, 0, 1.35] }, true);
+      publishLocalHangout({ islandId, position: [0, 0, 1.35], sitSpot: null }, true);
 
       syncPlayerPatchWithRollback(
         { activeIslandId: islandId },
@@ -1925,6 +2107,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         pearls: nextPearls,
         unlockedIslandIds: nextUnlocked,
         activeIslandId: islandId,
+        localSitSpot: null,
+        fishing: { ...IDLE_FISHING_STATE },
         avatarTarget: [0, 0, 1.35],
         celebrateNonce: state.celebrateNonce + 1,
         confettiNonce: state.confettiNonce + 1,
@@ -1932,7 +2116,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         toast: pushToast(`Unlocked ${island.name}!`),
       });
 
-      publishLocalHangout({ islandId, position: [0, 0, 1.35] }, true);
+      publishLocalHangout({ islandId, position: [0, 0, 1.35], sitSpot: null }, true);
 
       syncPlayerPatchWithRollback(
         {
@@ -2187,11 +2371,16 @@ export const useGameStore = create<GameStore>((set, get) => {
         activeTab: 'explore',
         avatarTarget: [0, 0, 1.35],
         walkMarker: null,
+        localSitSpot: null,
+        fishing: { ...IDLE_FISHING_STATE },
         settingsOpen: false,
         islandPickerOpen: false,
         mailboxOpen: false,
+        gardenOpen: false,
+        cafeOpen: false,
+        photoMode: false,
       });
-      publishLocalHangout({ sceneLocation: 'cottage', position: [0, 0, 1.35] }, true);
+      publishLocalHangout({ sceneLocation: 'cottage', position: [0, 0, 1.35], sitSpot: null }, true);
     },
 
     exitCottage: () => {
@@ -2199,10 +2388,11 @@ export const useGameStore = create<GameStore>((set, get) => {
         sceneLocation: 'island',
         decorateMode: false,
         selectedCottageSlot: null,
+        localSitSpot: null,
         avatarTarget: [-0.9, 0, -0.35],
         walkMarker: null,
       });
-      publishLocalHangout({ sceneLocation: 'island', position: [-0.9, 0, -0.35] }, true);
+      publishLocalHangout({ sceneLocation: 'island', position: [-0.9, 0, -0.35], sitSpot: null }, true);
     },
 
     setDecorateMode: (on) =>
@@ -2216,6 +2406,9 @@ export const useGameStore = create<GameStore>((set, get) => {
               islandPickerOpen: false,
               mailboxOpen: false,
               chatOpen: false,
+              gardenOpen: false,
+              cafeOpen: false,
+              photoMode: false,
             }
           : {}),
       })),
@@ -2428,6 +2621,9 @@ export const useGameStore = create<GameStore>((set, get) => {
               settingsOpen: false,
               islandPickerOpen: false,
               chatOpen: false,
+              gardenOpen: false,
+              cafeOpen: false,
+              photoMode: false,
             }
           : {}),
       }),
@@ -2593,6 +2789,9 @@ export const useGameStore = create<GameStore>((set, get) => {
               islandPickerOpen: false,
               mailboxOpen: false,
               decorateMode: false,
+              gardenOpen: false,
+              cafeOpen: false,
+              photoMode: false,
             }
           : { unreadChatCount: prev.unreadChatCount }),
       })),
@@ -2660,6 +2859,586 @@ export const useGameStore = create<GameStore>((set, get) => {
       publishLocalHangout({ emote, emoteNonce: nextNonce }, false);
     },
 
+    sitAtSpot: (spotId) => {
+      const spot = SIT_SPOTS[spotId];
+      if (!spot) return;
+
+      const target: [number, number, number] = [...spot.position];
+      set({
+        avatarTarget: target,
+        walkMarker: null,
+        localSitSpot: spotId,
+        fishing: { ...IDLE_FISHING_STATE },
+      });
+
+      publishLocalHangout({ position: target, sitSpot: spotId }, true);
+    },
+
+    standUp: () => {
+      const state = get();
+      if (!state.localSitSpot) return;
+      set({ localSitSpot: null });
+      publishLocalHangout({ sitSpot: null }, true);
+    },
+
+    forageSpot: (spotId) => {
+      const state = get();
+      const spot = FORAGE_SPOTS.find((entry) => entry.id === spotId);
+      if (!spot) return false;
+
+      const today = getLocalDateKey();
+      const currentIds =
+        state.worldState.foragedDate === today ? state.worldState.foragedSpotIds : [];
+      if (currentIds.includes(spotId)) {
+        set({ toast: pushToast(`${spot.name} was already foraged today!`) });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        bagItems: state.bagItems,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars + spot.starReward;
+      const nextPearls = state.pearls + spot.pearlReward;
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        foragedDate: today,
+        foragedSpotIds: [...currentIds, spotId],
+      };
+      const nextBag = addItemToBag(state.bagItems, {
+        id: spot.itemId,
+        name: spot.name,
+        emoji: spot.emoji,
+        rarity: spot.pearlReward >= 3 ? 'Sweet' : 'Cozy',
+        description: `Freshly foraged from ${spot.name} on the island.`,
+      });
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        bagItems: nextBag,
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Foraged ${spot.emoji} ${spot.name}!`, spot.starReward, spot.pearlReward),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          bagItems: nextBag,
+          worldState: nextWorldState,
+        },
+        rollback,
+        `Could not save forage reward for ${spot.name} — restored previous state.`
+      );
+      return true;
+    },
+
+    plantGardenSeed: (plotIndex, seedId) => {
+      const state = get();
+      const seed = GARDEN_SEEDS.find((s) => s.id === seedId);
+      const plot = state.worldState.gardenPlots.find((p) => p.plotIndex === plotIndex);
+      if (!seed || !plot) return false;
+
+      if (plot.seedId !== null) {
+        set({ toast: pushToast('That garden plot already has a flower growing!') });
+        return false;
+      }
+
+      if (state.stars < seed.costStars) {
+        set({ toast: pushToast(`Need ${seed.costStars} Stars to plant ${seed.name}!`) });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const now = Date.now();
+      const nextStars = state.stars - seed.costStars;
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        gardenPlots: state.worldState.gardenPlots.map((p) =>
+          p.plotIndex === plotIndex
+            ? { plotIndex, seedId, stage: 1 as const, lastWateredAt: now }
+            : p
+        ),
+      };
+
+      set({
+        stars: nextStars,
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: now,
+        toast: pushToast(`Planted ${seed.emoji} ${seed.name} sprout!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          worldState: nextWorldState,
+        },
+        rollback,
+        `Could not plant ${seed.name} — Stars restored.`
+      );
+      return true;
+    },
+
+    waterGardenPlot: (plotIndex) => {
+      const state = get();
+      const plot = state.worldState.gardenPlots.find((p) => p.plotIndex === plotIndex);
+      if (!plot || !plot.seedId) return false;
+
+      if (plot.stage >= 3) {
+        set({ toast: pushToast('Full bloom! Ready to harvest for Pearls 💐') });
+        return false;
+      }
+
+      const seed = GARDEN_SEEDS.find((s) => s.id === plot.seedId);
+      const nextStage = Math.min(3, plot.stage + 1) as 1 | 2 | 3;
+      const now = Date.now();
+
+      const rollback = {
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        gardenPlots: state.worldState.gardenPlots.map((p) =>
+          p.plotIndex === plotIndex ? { ...p, stage: nextStage, lastWateredAt: now } : p
+        ),
+      };
+
+      set({
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: now,
+        toast: pushToast(
+          nextStage === 3
+            ? `${seed?.emoji ?? '🌸'} ${seed?.name ?? 'Flower'} reached full bloom!`
+            : `Watered ${seed?.name ?? 'sprout'} — now budding! 💧`
+        ),
+      });
+
+      syncPlayerPatchWithRollback(
+        { worldState: nextWorldState },
+        rollback,
+        'Could not water garden plot — restored previous stage.'
+      );
+      return true;
+    },
+
+    harvestGardenPlot: (plotIndex) => {
+      const state = get();
+      const plot = state.worldState.gardenPlots.find((p) => p.plotIndex === plotIndex);
+      if (!plot || !plot.seedId || plot.stage !== 3) return false;
+
+      const seed = GARDEN_SEEDS.find((s) => s.id === plot.seedId);
+      if (!seed) return false;
+
+      const rollback = {
+        pearls: state.pearls,
+        bagItems: state.bagItems,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextPearls = state.pearls + seed.harvestPearls;
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        gardenPlots: state.worldState.gardenPlots.map((p) =>
+          p.plotIndex === plotIndex
+            ? { plotIndex, seedId: null, stage: 0 as const, lastWateredAt: 0 }
+            : p
+        ),
+      };
+      const nextBag = addItemToBag(state.bagItems, {
+        id: `bouquet-${seed.id}`,
+        name: `${seed.name} Bouquet`,
+        emoji: seed.emoji,
+        rarity: seed.harvestPearls >= 6 ? 'Rare' : 'Sweet',
+        description: `Freshly harvested ${seed.name} bouquet from your shared garden.`,
+      });
+
+      set({
+        pearls: nextPearls,
+        bagItems: nextBag,
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(
+          `Harvested ${seed.emoji} ${seed.name} Bouquet!`,
+          undefined,
+          seed.harvestPearls
+        ),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          pearls: nextPearls,
+          bagItems: nextBag,
+          worldState: nextWorldState,
+        },
+        rollback,
+        `Could not harvest ${seed.name} — restored garden plot.`
+      );
+      return true;
+    },
+
+    unlockIslet: (isletId) => {
+      const state = get();
+      const config = ISLET_CONFIGS.find((entry) => entry.id === isletId);
+      if (!config) return false;
+      if (state.worldState.unlockedIslets.includes(isletId)) {
+        return true;
+      }
+
+      if (state.stars < config.costStars || state.pearls < config.costPearls) {
+        set({
+          toast: pushToast(
+            `Need ${config.costStars} ★ & ${config.costPearls} 🦪 to unlock ${config.name}!`
+          ),
+        });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - config.costStars;
+      const nextPearls = state.pearls - config.costPearls;
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        unlockedIslets: [...state.worldState.unlockedIslets, isletId],
+      };
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Unlocked bridge to ${config.emoji} ${config.name}!`),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          worldState: nextWorldState,
+        },
+        rollback,
+        `Could not unlock ${config.name} — currency restored.`
+      );
+      return true;
+    },
+
+    craftCafeTreat: (recipeId) => {
+      const state = get();
+      const recipe = CAFE_RECIPES.find((entry) => entry.id === recipeId);
+      if (!recipe) return false;
+
+      if (state.stars < recipe.costStars) {
+        set({
+          toast: pushToast(`Need ${recipe.costStars} Stars to craft ${recipe.name}!`),
+        });
+        return false;
+      }
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        bagItems: state.bagItems,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars - recipe.costStars;
+      const nextPearls = state.pearls + recipe.pearlReward;
+      const nextBag = addItemToBag(state.bagItems, {
+        id: `treat-${recipe.id}`,
+        name: recipe.name,
+        emoji: recipe.emoji,
+        rarity: recipe.pearlReward >= 7 ? 'Rare' : recipe.pearlReward >= 5 ? 'Sweet' : 'Cozy',
+        description: recipe.description,
+      });
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        treatsCraftedCount: state.worldState.treatsCraftedCount + 1,
+      };
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        bagItems: nextBag,
+        worldState: nextWorldState,
+        celebrateNonce: state.celebrateNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(`Crafted ${recipe.emoji} ${recipe.name}!`, undefined, recipe.pearlReward),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          bagItems: nextBag,
+          worldState: nextWorldState,
+        },
+        rollback,
+        `Could not craft ${recipe.name} — Stars restored.`
+      );
+      return true;
+    },
+
+    startFishing: () => {
+      const state = get();
+      const needsExitCottage = state.sceneLocation !== 'island';
+      set({
+        sceneLocation: 'island',
+        activeTab: 'explore',
+        localSitSpot: null,
+        settingsOpen: false,
+        islandPickerOpen: false,
+        mailboxOpen: false,
+        chatOpen: false,
+        decorateMode: false,
+        gardenOpen: false,
+        cafeOpen: false,
+        photoMode: false,
+        fishing: {
+          phase: 'casting',
+          lastCatch: null,
+          coopBonus: false,
+        },
+      });
+      if (needsExitCottage || state.localSitSpot) {
+        publishLocalHangout({ sceneLocation: 'island', sitSpot: null }, true);
+      }
+    },
+
+    setFishingPhase: (phase) => {
+      set((prev) => ({
+        fishing: {
+          ...prev.fishing,
+          phase,
+        },
+      }));
+    },
+
+    reelFish: () => {
+      const state = get();
+      if (state.fishing.phase !== 'biting') return null;
+
+      // Weighted rarity roll across FISH_CATALOG
+      const roll = Math.random();
+      const targetRarity = roll < 0.18 ? 'Rare' : roll < 0.55 ? 'Sweet' : 'Cozy';
+      const candidates = FISH_CATALOG.filter((f) => f.rarity === targetRarity);
+      const pool = candidates.length > 0 ? candidates : FISH_CATALOG;
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+
+      const coopBonus = state.peerPresence.online;
+      const earnedStars = picked.starReward;
+      const earnedPearls = picked.pearlReward + (coopBonus ? 2 : 0);
+
+      const rollback = {
+        stars: state.stars,
+        pearls: state.pearls,
+        bagItems: state.bagItems,
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextStars = state.stars + earnedStars;
+      const nextPearls = state.pearls + earnedPearls;
+      const nextBag = addItemToBag(state.bagItems, {
+        id: picked.id,
+        name: picked.name,
+        emoji: picked.emoji,
+        rarity: picked.rarity,
+        description: picked.description,
+      });
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        fishCaughtCount: state.worldState.fishCaughtCount + 1,
+      };
+
+      set({
+        stars: nextStars,
+        pearls: nextPearls,
+        bagItems: nextBag,
+        worldState: nextWorldState,
+        fishing: {
+          phase: 'caught',
+          lastCatch: picked,
+          coopBonus,
+        },
+        celebrateNonce: state.celebrateNonce + 1,
+        confettiNonce: state.confettiNonce + 1,
+        updatedAt: Date.now(),
+        toast: pushToast(
+          coopBonus
+            ? `Co-op catch! ${picked.emoji} ${picked.name} (+2 🦪 luck!)`
+            : `Caught ${picked.emoji} ${picked.name}!`,
+          earnedStars,
+          earnedPearls
+        ),
+      });
+
+      syncPlayerPatchWithRollback(
+        {
+          stars: nextStars,
+          pearls: nextPearls,
+          bagItems: nextBag,
+          worldState: nextWorldState,
+        },
+        rollback,
+        'Could not save fishing catch — restored previous balance.'
+      );
+
+      return picked;
+    },
+
+    cancelFishing: () => {
+      set({
+        fishing: { ...IDLE_FISHING_STATE },
+      });
+    },
+
+    triggerCoupleInteraction: (kind) => {
+      const state = get();
+      const meta = COUPLE_INTERACTION_META[kind];
+      if (!meta) return;
+
+      const activeRole = getActivePersonaRole(state);
+      const nextNonce = state.localCoupleNonce + 1;
+      const now = Date.now();
+
+      set((prev) => ({
+        localCoupleInteraction: kind,
+        localCoupleNonce: nextNonce,
+        celebrateNonce: prev.celebrateNonce + 1,
+        speechBubbles: {
+          ...prev.speechBubbles,
+          [activeRole]: {
+            text: meta.bubble,
+            emote: meta.emote,
+            expiresAt: now + 3800,
+            nonce: ++speechBubbleSeq,
+          },
+        },
+        toast: pushToast(meta.toast),
+      }));
+
+      publishLocalHangout({ coupleInteraction: kind, coupleNonce: nextNonce }, false);
+    },
+
+    setWeatherMode: (mode) => {
+      const state = get();
+      if (state.worldState.weather === mode) return;
+
+      const rollback = {
+        worldState: state.worldState,
+        updatedAt: state.updatedAt,
+      };
+
+      const nextWorldState: WorldExpansionState = {
+        ...state.worldState,
+        weather: mode,
+      };
+
+      const label =
+        mode === 'rain'
+          ? 'Cozy pastel rain falling 🌧️'
+          : mode === 'petals'
+            ? 'Drifting blossom petals 🌸'
+            : 'Warm sunny skies ☀️';
+
+      set({
+        worldState: nextWorldState,
+        updatedAt: Date.now(),
+        toast: pushToast(label),
+      });
+
+      syncPlayerPatchWithRollback(
+        { worldState: nextWorldState },
+        rollback,
+        'Could not save weather setting — restored previous weather.'
+      );
+    },
+
+    setTimeOfDayMode: (mode) => {
+      saveLocalTimeOfDayMode(mode);
+      set({ timeOfDayMode: mode });
+    },
+
+    setGardenOpen: (open) =>
+      set({
+        gardenOpen: open,
+        ...(open
+          ? {
+              activeTab: 'explore' as TabId,
+              cafeOpen: false,
+              photoMode: false,
+              settingsOpen: false,
+              islandPickerOpen: false,
+              mailboxOpen: false,
+              chatOpen: false,
+              decorateMode: false,
+            }
+          : {}),
+      }),
+
+    setCafeOpen: (open) =>
+      set({
+        cafeOpen: open,
+        ...(open
+          ? {
+              activeTab: 'explore' as TabId,
+              gardenOpen: false,
+              photoMode: false,
+              settingsOpen: false,
+              islandPickerOpen: false,
+              mailboxOpen: false,
+              chatOpen: false,
+              decorateMode: false,
+            }
+          : {}),
+      }),
+
+    setPhotoMode: (open) =>
+      set({
+        photoMode: open,
+        ...(open
+          ? {
+              activeTab: 'explore' as TabId,
+              gardenOpen: false,
+              cafeOpen: false,
+              settingsOpen: false,
+              islandPickerOpen: false,
+              mailboxOpen: false,
+              chatOpen: false,
+              decorateMode: false,
+              fishing: { ...IDLE_FISHING_STATE },
+            }
+          : {}),
+      }),
+
     dismissToast: () => set({ toast: null }),
 
     resetAllProgress: async () => {
@@ -2685,6 +3464,13 @@ export const useGameStore = create<GameStore>((set, get) => {
         peerPresence: createDefaultPeerPresence('partner', fresh.partnerName),
         speechBubbles: { player: null, partner: null },
         localEmote: null,
+        localSitSpot: null,
+        localCoupleInteraction: null,
+        localCoupleNonce: 0,
+        fishing: { ...IDLE_FISHING_STATE },
+        gardenOpen: false,
+        cafeOpen: false,
+        photoMode: false,
         sceneLocation: 'island',
         decorateMode: false,
         selectedCottageSlot: null,

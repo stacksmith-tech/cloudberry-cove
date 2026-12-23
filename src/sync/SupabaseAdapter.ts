@@ -9,6 +9,7 @@ import type {
   ChatMessage,
   CottageSlotId,
   CottageState,
+  CoupleInteractionType,
   EquippedOutfit,
   HangoutEmote,
   IslandId,
@@ -23,6 +24,7 @@ import type {
   QuestUpdatePatch,
   RoomRole,
   SceneLocation,
+  SitSpotId,
 } from '../types/game';
 import {
   canPlaceInSlot,
@@ -32,6 +34,7 @@ import {
   FURNITURE_CATALOG,
   STARTER_FURNITURE_IDS,
 } from '../data/furnitureCatalog';
+import { sanitizeWorldState, SIT_SPOTS } from '../data/worldCatalog';
 import type {
   AuthSessionInfo,
   CloudSyncAdapter,
@@ -60,6 +63,7 @@ interface PlayerStateRow {
   bag_items: unknown;
   cottage_state?: unknown;
   mailbox_notes?: unknown;
+  world_state?: unknown;
   partner_mode?: boolean | null;
   partner_name: string | null;
   updated_at: string | null;
@@ -124,6 +128,12 @@ const VALID_PACES = new Set<QuestPace>(['gentle', 'today', 'anytime']);
 const VALID_ROLES = new Set<RoomRole>(['player', 'partner']);
 const VALID_EMOTES = new Set<HangoutEmote>(['wave', 'heart', 'jump', 'chill']);
 const VALID_SCENE_LOCATIONS = new Set<SceneLocation>(['island', 'cottage']);
+const VALID_SIT_SPOTS = new Set<SitSpotId>(Object.keys(SIT_SPOTS) as SitSpotId[]);
+const VALID_COUPLE_INTERACTIONS = new Set<CoupleInteractionType>([
+  'hug',
+  'high-five',
+  'share-tea',
+]);
 const VALID_ISLAND_IDS = new Set<IslandId>([
   'cloudberry-cove',
   'starlight-lagoon',
@@ -157,13 +167,20 @@ const PLAYER_STATE_BASE_COLS = [
   'updated_at',
 ] as const;
 
-function buildPlayerStateSelect(includePhase4: boolean, includePhase6: boolean): string {
+function buildPlayerStateSelect(
+  includePhase4: boolean,
+  includePhase6: boolean,
+  includePhase7: boolean
+): string {
   const cols: string[] = [...PLAYER_STATE_BASE_COLS];
   if (includePhase4) {
     cols.push('cottage_state', 'mailbox_notes');
   }
   if (includePhase6) {
     cols.push('partner_equipped');
+  }
+  if (includePhase7) {
+    cols.push('world_state');
   }
   return cols.join(', ');
 }
@@ -205,6 +222,23 @@ function isMissingRoomMessagesTableError(
 function toEmote(raw: unknown): HangoutEmote | null {
   if (typeof raw === 'string' && VALID_EMOTES.has(raw as HangoutEmote)) {
     return raw as HangoutEmote;
+  }
+  return null;
+}
+
+function toSitSpot(raw: unknown): SitSpotId | null {
+  if (typeof raw === 'string' && VALID_SIT_SPOTS.has(raw as SitSpotId)) {
+    return raw as SitSpotId;
+  }
+  return null;
+}
+
+function toCoupleInteraction(raw: unknown): CoupleInteractionType | null {
+  if (
+    typeof raw === 'string' &&
+    VALID_COUPLE_INTERACTIONS.has(raw as CoupleInteractionType)
+  ) {
+    return raw as CoupleInteractionType;
   }
   return null;
 }
@@ -258,6 +292,13 @@ function parseHangoutPresencePayload(raw: unknown): HangoutPresencePayload | nul
     sceneLocation: toSceneLocation(obj.sceneLocation),
     islandId: toIslandId(obj.islandId),
     position: toPositionTuple(obj.position),
+    ...(obj.sitSpot !== undefined ? { sitSpot: toSitSpot(obj.sitSpot) } : {}),
+    ...(obj.coupleInteraction !== undefined
+      ? { coupleInteraction: toCoupleInteraction(obj.coupleInteraction) }
+      : {}),
+    ...(typeof obj.coupleNonce === 'number' && Number.isFinite(obj.coupleNonce)
+      ? { coupleNonce: obj.coupleNonce }
+      : {}),
   };
 }
 
@@ -509,6 +550,7 @@ export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
     bagItems: Array.isArray(row.bag_items) ? (row.bag_items as BagItem[]) : [],
     cottageState: mapCottageState(row.cottage_state),
     mailboxMessages: mapMailboxMessages(row.mailbox_notes),
+    worldState: sanitizeWorldState(row.world_state),
     partnerMode: typeof row.partner_mode === 'boolean' ? row.partner_mode : true,
     partnerName:
       typeof row.partner_name === 'string' && row.partner_name.trim()
@@ -521,7 +563,8 @@ export function mapPlayerStateRow(row: PlayerStateRow): PlayerStateSnapshot {
 function toPlayerStateDbPatch(
   patch: PlayerStatePatch,
   includePhase4 = true,
-  includePhase6 = true
+  includePhase6 = true,
+  includePhase7 = true
 ): Record<string, unknown> {
   const dbPatch: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
@@ -549,6 +592,9 @@ function toPlayerStateDbPatch(
   if (includePhase4 && patch.mailboxMessages !== undefined) {
     dbPatch.mailbox_notes = patch.mailboxMessages;
   }
+  if (includePhase7 && patch.worldState !== undefined) {
+    dbPatch.world_state = patch.worldState;
+  }
   if (patch.partnerMode !== undefined) dbPatch.partner_mode = patch.partnerMode;
   if (patch.partnerName !== undefined) dbPatch.partner_name = patch.partnerName;
 
@@ -572,6 +618,7 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   private pendingPresence: HangoutPresencePayload | null = null;
   private supportsPhase4Columns = true;
   private supportsPhase6PartnerOutfit = true;
+  private supportsPhase7WorldState = true;
   private supportsRoomMessagesTable = true;
   private supportsQuestAssignee = true;
 
@@ -674,7 +721,8 @@ export class SupabaseAdapter implements CloudSyncAdapter {
   }> {
     const selectCols = buildPlayerStateSelect(
       this.supportsPhase4Columns,
-      this.supportsPhase6PartnerOutfit
+      this.supportsPhase6PartnerOutfit,
+      this.supportsPhase7WorldState
     );
 
     const messagesPromise = this.supportsRoomMessagesTable
@@ -719,6 +767,26 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     let playerStateRes = initialPlayerStateRes;
     if (
       playerStateRes.error &&
+      this.supportsPhase7WorldState &&
+      isMissingColumnError(playerStateRes.error, ['world_state'])
+    ) {
+      // Graceful fallback for Supabase databases that have not run Phase 7 ALTER TABLE yet
+      this.supportsPhase7WorldState = false;
+      playerStateRes = await this.client
+        .from('player_state')
+        .select(
+          buildPlayerStateSelect(
+            this.supportsPhase4Columns,
+            this.supportsPhase6PartnerOutfit,
+            false
+          )
+        )
+        .eq('room_id', roomId)
+        .maybeSingle<PlayerStateRow>();
+    }
+
+    if (
+      playerStateRes.error &&
       this.supportsPhase6PartnerOutfit &&
       isMissingColumnError(playerStateRes.error, ['partner_equipped'])
     ) {
@@ -726,7 +794,13 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       this.supportsPhase6PartnerOutfit = false;
       playerStateRes = await this.client
         .from('player_state')
-        .select(buildPlayerStateSelect(this.supportsPhase4Columns, false))
+        .select(
+          buildPlayerStateSelect(
+            this.supportsPhase4Columns,
+            false,
+            this.supportsPhase7WorldState
+          )
+        )
         .eq('room_id', roomId)
         .maybeSingle<PlayerStateRow>();
     }
@@ -740,7 +814,13 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       this.supportsPhase4Columns = false;
       playerStateRes = await this.client
         .from('player_state')
-        .select(buildPlayerStateSelect(false, this.supportsPhase6PartnerOutfit))
+        .select(
+          buildPlayerStateSelect(
+            false,
+            this.supportsPhase6PartnerOutfit,
+            this.supportsPhase7WorldState
+          )
+        )
         .eq('room_id', roomId)
         .maybeSingle<PlayerStateRow>();
     }
@@ -1229,7 +1309,8 @@ export class SupabaseAdapter implements CloudSyncAdapter {
       const dbPatch = toPlayerStateDbPatch(
         patch,
         this.supportsPhase4Columns,
-        this.supportsPhase6PartnerOutfit
+        this.supportsPhase6PartnerOutfit,
+        this.supportsPhase7WorldState
       );
       if (Object.keys(dbPatch).length <= 1) {
         return { error: null };
@@ -1241,6 +1322,15 @@ export class SupabaseAdapter implements CloudSyncAdapter {
     };
 
     let { error } = await attemptUpdate();
+
+    if (
+      error &&
+      this.supportsPhase7WorldState &&
+      isMissingColumnError(error, ['world_state'])
+    ) {
+      this.supportsPhase7WorldState = false;
+      ({ error } = await attemptUpdate());
+    }
 
     if (
       error &&

@@ -13,6 +13,7 @@ import {
   createDefaultCottageState,
   createDefaultMailboxMessages,
 } from './furnitureCatalog';
+import { createDefaultWorldState } from './worldCatalog';
 
 export const ISLANDS: IslandConfig[] = [
   {
@@ -680,7 +681,7 @@ export function createDefaultChatMessages(partnerName = 'Mochi'): ChatMessage[] 
 
 export function createInitialPersistedState(): PersistedGameState {
   return {
-    version: 4,
+    version: 5,
     stars: 95,
     pearls: 18,
     level: 1,
@@ -711,6 +712,7 @@ export function createInitialPersistedState(): PersistedGameState {
     cottageState: createDefaultCottageState(),
     mailboxMessages: createDefaultMailboxMessages(),
     chatMessages: createDefaultChatMessages('Mochi'),
+    worldState: createDefaultWorldState(),
     partnerMode: false,
     partnerName: 'Mochi',
     soundEnabled: true,
