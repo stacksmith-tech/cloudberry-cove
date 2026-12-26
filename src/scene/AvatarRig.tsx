@@ -5,6 +5,7 @@ import { OUTFIT_CATALOG } from '../data/catalog';
 import { SIT_SPOTS } from '../data/worldCatalog';
 import { useGameStore } from '../store/useGameStore';
 import { localAvatarLive } from './avatarLivePos';
+import { ISLAND_HILLS, getIslandSurfaceY } from './IslandLandmarks';
 import type {
   AvatarSpecies,
   CoupleInteractionType,
@@ -99,7 +100,34 @@ function getWalkGroundY(x: number, z: number, isHomeIsland: boolean): number {
     const t = THREE.MathUtils.clamp((z - 5.05) / 0.85, 0, 1);
     return t * -0.06;
   }
-  return 0;
+  const hillY = getIslandSurfaceY(x, z);
+  return hillY > 0.02 ? hillY - 0.01 : 0;
+}
+
+/** Keeps walking avatar from cutting straight through rounded hill mounds */
+function pushOutOfIslandHills(x: number, z: number): [number, number] {
+  // Allow bridge & North Overlook trail corridors to pass unobstructed
+  if (x > 5.0 && Math.abs(z + 0.55) < 0.95) return [x, z];
+  if (x < -4.7 && Math.abs(z + 0.38) < 0.95) return [x, z];
+  if (z < -4.9 && Math.abs(x - 0.55) < 1.0) return [x, z];
+
+  let nx = x;
+  let nz = z;
+  for (const hill of ISLAND_HILLS) {
+    const hx = hill.position[0];
+    const hz = hill.position[2];
+    const rx = hill.scale[0] + 0.12;
+    const rz = hill.scale[2] + 0.12;
+    const dx = (nx - hx) / rx;
+    const dz = (nz - hz) / rz;
+    const u = dx * dx + dz * dz;
+    if (u < 1 && u > 0.0001) {
+      const len = Math.sqrt(u);
+      nx = hx + (dx / len) * rx;
+      nz = hz + (dz / len) * rz;
+    }
+  }
+  return [nx, nz];
 }
 
 export interface AvatarRigProps {
@@ -174,6 +202,7 @@ export function AvatarRig({
 
   const avatarTarget = useGameStore((s) => s.avatarTarget);
   const celebrateNonce = useGameStore((s) => s.celebrateNonce);
+  const eatNonce = useGameStore((s) => s.eatNonce);
   const storeEquippedOutfit = useGameStore((s) => s.equippedOutfit);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
   const fishingPhase = useGameStore((s) => s.fishing.phase);
@@ -238,6 +267,8 @@ export function AvatarRig({
   );
   const jumpTimer = useRef(0);
   const lastCelebrate = useRef(celebrateNonce);
+  const eatTimerRef = useRef(0);
+  const lastEatNonceRef = useRef(eatNonce);
 
   const activeEmoteRef = useRef<HangoutEmote | null>(null);
   const emoteTimerRef = useRef(0);
@@ -259,6 +290,17 @@ export function AvatarRig({
       jumpTimer.current = 1.25;
     }
   }, [celebrateNonce, effectiveMode]);
+
+  useEffect(() => {
+    if (effectiveMode !== 'local') {
+      lastEatNonceRef.current = eatNonce;
+      return;
+    }
+    if (eatNonce !== lastEatNonceRef.current) {
+      lastEatNonceRef.current = eatNonce;
+      eatTimerRef.current = 2.2;
+    }
+  }, [eatNonce, effectiveMode]);
 
   useEffect(() => {
     if (!emote || !emoteNonce || emoteNonce === lastEmoteNonceRef.current) return;
@@ -396,8 +438,13 @@ export function AvatarRig({
             isWalking = true;
             const speed = 2.85;
             const step = Math.min(dist, speed * delta);
-            currentPos.current.x += (dx / dist) * step;
-            currentPos.current.z += (dz / dist) * step;
+            let nextX = currentPos.current.x + (dx / dist) * step;
+            let nextZ = currentPos.current.z + (dz / dist) * step;
+            if (isHomeIsland) {
+              [nextX, nextZ] = pushOutOfIslandHills(nextX, nextZ);
+            }
+            currentPos.current.x = nextX;
+            currentPos.current.z = nextZ;
 
             const desiredYaw = Math.atan2(dx, dz);
             let diff = desiredYaw - currentYaw.current;
@@ -481,8 +528,13 @@ export function AvatarRig({
           isWalking = true;
           const speed = 2.75;
           const step = Math.min(dist, speed * delta);
-          currentPos.current.x += (dx / dist) * step;
-          currentPos.current.z += (dz / dist) * step;
+          let nextX = currentPos.current.x + (dx / dist) * step;
+          let nextZ = currentPos.current.z + (dz / dist) * step;
+          if (isHomeIsland) {
+            [nextX, nextZ] = pushOutOfIslandHills(nextX, nextZ);
+          }
+          currentPos.current.x = nextX;
+          currentPos.current.z = nextZ;
 
           const desiredYaw = Math.atan2(dx, dz);
           let diff = desiredYaw - currentYaw.current;
@@ -676,13 +728,43 @@ export function AvatarRig({
       }
     }
 
+    // Cute seated picnic snack eating / tea sipping animation (3 happy bites/sips!)
+    let eatBiteWave = 0;
+    let eatHeadNod = 0;
+    let eatHeadTilt = 0;
+    let eatSquashY = 1;
+    let eatHearts = false;
+    let eatHeartProgress = 0;
+
+    if (eatTimerRef.current > 0) {
+      if (!isSeated) {
+        eatTimerRef.current = 0;
+      } else {
+        eatTimerRef.current = Math.max(0, eatTimerRef.current - delta);
+        const progress = 1 - eatTimerRef.current / 2.2;
+        const env =
+          Math.sin(Math.min(1, progress * 6) * (Math.PI / 2)) *
+          Math.sin(Math.min(1, (1 - progress) * 6) * (Math.PI / 2));
+        eatBiteWave = Math.abs(Math.sin(progress * Math.PI * 3)) * env;
+        eatHeadNod = eatBiteWave * 0.17;
+        eatHeadTilt = Math.sin(progress * Math.PI * 6) * 0.1 * env;
+        eatSquashY = 1 + eatBiteWave * 0.075 - (1 - eatBiteWave) * 0.025 * env;
+        if (progress > 0.25) {
+          eatHearts = true;
+          eatHeartProgress = (progress - 0.25) / 0.75;
+        }
+      }
+    }
+
     const totalJumpY = Math.max(jumpY, emoteY, coupleY);
     const totalSquashY =
       jumpTimer.current > 0
         ? squashY
         : coupleTimerRef.current > 0
           ? coupleSquashY
-          : emoteSquashY;
+          : eatTimerRef.current > 0
+            ? eatSquashY
+            : emoteSquashY;
     const totalSquashX = 1 / Math.sqrt(totalSquashY);
 
     // Seated / soaking / napping body offsets & sleepy sway
@@ -711,8 +793,9 @@ export function AvatarRig({
     bounce.scale.set(totalSquashX, totalSquashY, totalSquashX);
 
     if (headGroupRef.current) {
-      headGroupRef.current.rotation.z = emoteHeadTilt + coupleHeadTilt + napHeadTilt;
-      headGroupRef.current.rotation.x = napHeadNod;
+      headGroupRef.current.rotation.z =
+        emoteHeadTilt + coupleHeadTilt + napHeadTilt + eatHeadTilt;
+      headGroupRef.current.rotation.x = napHeadNod + eatHeadNod;
     }
 
     // Ears: round teddy ears perk gently; Cloud-Pup ears flop softly
@@ -749,8 +832,8 @@ export function AvatarRig({
         leftArmRef.current.rotation.x = -0.95 * hugEnv;
         leftArmRef.current.rotation.z = 0.42 - 0.35 * hugEnv;
       } else if (isHoldingSnack && cheerLift === 0) {
-        leftArmRef.current.rotation.x = -0.58 * seatBlend;
-        leftArmRef.current.rotation.z = THREE.MathUtils.lerp(0.42, 0.22, seatBlend);
+        leftArmRef.current.rotation.x = (-0.58 - eatBiteWave * 0.42) * seatBlend;
+        leftArmRef.current.rotation.z = THREE.MathUtils.lerp(0.42, 0.2, seatBlend);
       } else {
         leftArmRef.current.rotation.x = -limbSwing * 0.7;
         leftArmRef.current.rotation.z = 0.42 + cheerLift;
@@ -779,8 +862,8 @@ export function AvatarRig({
         rightArmRef.current.rotation.x = -0.78 + biteTug;
         rightArmRef.current.rotation.z = -0.22;
       } else if (isHoldingSnack && cheerLift === 0) {
-        rightArmRef.current.rotation.x = -0.58 * seatBlend;
-        rightArmRef.current.rotation.z = THREE.MathUtils.lerp(-0.42, -0.22, seatBlend);
+        rightArmRef.current.rotation.x = (-0.58 - eatBiteWave * 0.42) * seatBlend;
+        rightArmRef.current.rotation.z = THREE.MathUtils.lerp(-0.42, -0.2, seatBlend);
       } else {
         rightArmRef.current.rotation.x = limbSwing * 0.7;
         rightArmRef.current.rotation.z = -0.42 - cheerLift;
@@ -791,7 +874,12 @@ export function AvatarRig({
       shadowRef.current.visible = !(isSoaking && seatBlend > 0.6);
     }
     if (snackGroupRef.current) {
-      snackGroupRef.current.visible = isSeated && seatBlend > 0.55;
+      const showSnack = isSeated && seatBlend > 0.55;
+      snackGroupRef.current.visible = showSnack;
+      if (showSnack) {
+        snackGroupRef.current.position.set(0, eatBiteWave * 0.24, -eatBiteWave * 0.08);
+        snackGroupRef.current.rotation.x = -eatBiteWave * 0.34;
+      }
     }
     if (fishingRodRef.current) {
       fishingRodRef.current.visible = isFishingAtPier;
@@ -839,12 +927,16 @@ export function AvatarRig({
       }
     }
 
-    // Rising pink pastel heart/octahedron burst during 'heart' emote or 'hug' couple interaction
+    // Rising pink pastel heart/octahedron burst during 'heart' emote, 'hug', or happy picnic eating
     if (heartGroupRef.current) {
-      const heartsActive = emoteHearts || coupleHearts;
+      const heartsActive = emoteHearts || coupleHearts || eatHearts;
       heartGroupRef.current.visible = heartsActive;
       if (heartsActive) {
-        const p = coupleHearts ? coupleHeartProgress : emoteHeartProgress;
+        const p = coupleHearts
+          ? coupleHeartProgress
+          : eatHearts
+            ? eatHeartProgress
+            : emoteHeartProgress;
         heartGroupRef.current.children.forEach((child, i) => {
           const hp = heartParticles[i];
           if (!hp) return;

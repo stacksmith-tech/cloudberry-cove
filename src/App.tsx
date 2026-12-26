@@ -63,6 +63,7 @@ export function App() {
   const toggleLamp = useGameStore((s) => s.toggleLamp);
   const setChatOpen = useGameStore((s) => s.setChatOpen);
   const standUp = useGameStore((s) => s.standUp);
+  const eatSnack = useGameStore((s) => s.eatSnack);
   const setPhotoMode = useGameStore((s) => s.setPhotoMode);
   const triggerCoupleInteraction = useGameStore((s) => s.triggerCoupleInteraction);
 
@@ -183,7 +184,12 @@ export function App() {
       avatarTarget[2] - peerPresence.position[2]
     ) < 2.8;
 
-  const activeSitLabel = localSitSpot ? SIT_SPOTS[localSitSpot]?.label : null;
+  const activeSitConfig = localSitSpot ? SIT_SPOTS[localSitSpot] : null;
+  const activeSitLabel = activeSitConfig?.label ?? null;
+  const canEatAtSeat =
+    activeSitConfig?.prop === 'berry' || activeSitConfig?.prop === 'tea';
+  const eatButtonLabel = activeSitConfig?.prop === 'berry' ? 'Eat' : 'Sip Tea';
+  const eatButtonEmoji = activeSitConfig?.prop === 'berry' ? '🍓' : '☕';
   const mysteryIsland = worldState.mysteryIsland;
   const mysteryBiome =
     MYSTERY_BIOMES[mysteryIsland.biome] ?? MYSTERY_BIOMES['berry-atoll'];
@@ -336,6 +342,20 @@ export function App() {
                     </button>
                   )}
 
+                  {canEatAtSeat && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playCozyChime(soundEnabled);
+                        eatSnack();
+                      }}
+                      className="font-display inline-flex items-center gap-1 rounded-full border-2 border-white/95 bg-[#FF98B6] px-3 py-1 text-[11px] font-bold text-white shadow-[0_5px_14px_rgba(214,90,138,0.28)] transition hover:bg-[#F282A4] active:scale-95"
+                    >
+                      <span aria-hidden="true">{eatButtonEmoji}</span>
+                      <span>{eatButtonLabel}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleToggleChat}
@@ -438,6 +458,20 @@ export function App() {
                   >
                     <span aria-hidden="true">🪑</span>
                     <span>Stand Up</span>
+                  </button>
+                )}
+
+                {canEatAtSeat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playCozyChime(soundEnabled);
+                      eatSnack();
+                    }}
+                    className="font-display inline-flex items-center gap-1 rounded-full border-2 border-white/95 bg-[#FF98B6] px-3 py-1 text-[11px] font-bold text-white shadow-[0_5px_14px_rgba(214,90,138,0.28)] transition hover:bg-[#F282A4] active:scale-95"
+                  >
+                    <span aria-hidden="true">{eatButtonEmoji}</span>
+                    <span>{eatButtonLabel}</span>
                   </button>
                 )}
 

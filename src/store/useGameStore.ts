@@ -146,6 +146,7 @@ export interface GameStore extends PersistedGameState {
   walkMarker: { x: number; z: number; nonce: number } | null;
   celebrateNonce: number;
   confettiNonce: number;
+  eatNonce: number;
   toast: RewardToast | null;
 
   // Lifecycle & Auth actions
@@ -220,6 +221,7 @@ export interface GameStore extends PersistedGameState {
   // Phase 7 Living World, Sit Spots, Forage, Garden, Islets, Café, Fishing & Photo Mode actions
   sitAtSpot: (spotId: SitSpotId) => void;
   standUp: () => void;
+  eatSnack: () => void;
   forageSpot: (spotId: string) => boolean;
   plantGardenSeed: (plotIndex: number, seedId: GardenSeedId) => boolean;
   waterGardenPlot: (plotIndex: number) => boolean;
@@ -1274,6 +1276,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     walkMarker: null,
     celebrateNonce: 0,
     confettiNonce: 0,
+    eatNonce: 0,
     toast: null,
 
     hydrate: async (adapterArg) => {
@@ -3119,6 +3122,38 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (!state.localSitSpot) return;
       set({ localSitSpot: null });
       publishLocalHangout({ sitSpot: null }, true);
+    },
+
+    eatSnack: () => {
+      const state = get();
+      const spot = state.localSitSpot ? SIT_SPOTS[state.localSitSpot] : null;
+      if (!spot || (spot.prop !== 'berry' && spot.prop !== 'tea')) return;
+
+      const activeRole = getActivePersonaRole(state);
+      const isBerry = spot.prop === 'berry';
+      const berryLines = ['🍓 Munch~ Yum!', '🧁 So sweet!', '😋 Nom nom!'];
+      const teaLines = ['☕ Warm sip~', '🍵 So cozy!', '😋 Delicious!'];
+      const lines = isBerry ? berryLines : teaLines;
+      const line = lines[state.eatNonce % lines.length];
+      const now = Date.now();
+      const nextEmoteNonce = state.localEmoteNonce + 1;
+
+      set((prev) => ({
+        eatNonce: prev.eatNonce + 1,
+        localEmoteNonce: nextEmoteNonce,
+        speechBubbles: {
+          ...prev.speechBubbles,
+          [activeRole]: {
+            text: line,
+            emote: 'chill',
+            expiresAt: now + 3400,
+            nonce: ++speechBubbleSeq,
+          },
+        },
+        toast: pushToast(isBerry ? 'Enjoying a sweet picnic snack! 🍓' : 'Sipping cozy warm tea! ☕'),
+      }));
+
+      publishLocalHangout({ emote: 'chill', emoteNonce: nextEmoteNonce }, false);
     },
 
     forageSpot: (spotId) => {

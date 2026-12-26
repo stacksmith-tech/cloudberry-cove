@@ -228,6 +228,38 @@ export function IslandWorld({ tod: todProp }: { tod?: TimeOfDay } = {}) {
       z = pz + nz * 1.35;
     }
 
+    // Keep out of steep rounded hills (where trees sit!) unless stepping onto an unlocked bridge/trail
+    if (!nearEastBridge && !nearSwBridge && !nearNorthTrail && !nearWestBridge) {
+      for (const hill of ISLAND_HILLS) {
+        const hx = hill.position[0];
+        const hz = hill.position[2];
+        const rx = hill.scale[0] + 0.15;
+        const rz = hill.scale[2] + 0.15;
+        const dx = (x - hx) / rx;
+        const dz = (z - hz) / rz;
+        const u = dx * dx + dz * dz;
+        if (u < 1) {
+          const len = Math.sqrt(u);
+          // Push smoothly toward the open meadow edge outside the hill
+          const nx = len > 0.001 ? dx / len : -hx / Math.max(0.1, Math.hypot(hx, hz));
+          const nz = len > 0.001 ? dz / len : -hz / Math.max(0.1, Math.hypot(hx, hz));
+          x = hx + nx * rx * 1.03;
+          z = hz + nz * rz * 1.03;
+        }
+      }
+
+      // Gently nudge clear of tree trunks
+      for (const tree of [...PUFFY_TREE_PLACEMENTS, ...TIERED_TREE_PLACEMENTS]) {
+        const dt = Math.hypot(x - tree.x, z - tree.z);
+        if (dt < 0.62) {
+          const nx = dt > 0.001 ? (x - tree.x) / dt : -tree.x / Math.max(0.1, Math.hypot(tree.x, tree.z));
+          const nz = dt > 0.001 ? (z - tree.z) / dt : -tree.z / Math.max(0.1, Math.hypot(tree.x, tree.z));
+          x = tree.x + nx * 0.62;
+          z = tree.z + nz * 0.62;
+        }
+      }
+    }
+
     // Re-clamp safely within walkable circle after obstacle nudges
     const clampedDist = Math.hypot(x, z);
     if (clampedDist > maxRadius) {
@@ -268,9 +300,15 @@ export function IslandWorld({ tod: todProp }: { tod?: TimeOfDay } = {}) {
         <meshStandardMaterial color={palette.grass} roughness={0.38} />
       </mesh>
 
-      {/* Rounded Grassy Hills Framing the Back & Sides */}
+      {/* Rounded Grassy Hills Framing the Back & Sides (tapping walks up to the meadow edge) */}
       {ISLAND_HILLS.map((hill, idx) => (
-        <mesh key={idx} position={hill.position} scale={hill.scale}>
+        <mesh
+          key={idx}
+          position={hill.position}
+          scale={hill.scale}
+          onPointerDown={handlePointerDown}
+          onClick={handleGroundClick}
+        >
           <sphereGeometry args={[1, hill.segments[0], hill.segments[1]]} />
           <meshStandardMaterial color={palette[hill.colorKey]} roughness={0.4} />
         </mesh>
