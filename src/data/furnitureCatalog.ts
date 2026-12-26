@@ -384,6 +384,7 @@ export function createDefaultMailboxMessages(): MailboxMessage[] {
     {
       id: 'mail-welcome-cottage',
       fromName: 'Cloud Post',
+      toRole: 'both',
       note: 'Welcome to your cozy cottage! Tap the door to decorate inside and claim these starter pearls.',
       pearlsGift: 5,
       furnitureGiftId: 'plushie-cloud',

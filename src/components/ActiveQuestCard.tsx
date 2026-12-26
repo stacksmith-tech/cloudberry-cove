@@ -1,4 +1,4 @@
-import { Check, RefreshCw, Sparkles, Star, Users } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, RefreshCw, Sparkles, Star, Users } from 'lucide-react';
 import { getActiveQuest, useGameStore } from '../store/useGameStore';
 import { playCozyChime } from '../utils/sound';
 
@@ -35,6 +35,8 @@ export function ActiveQuestCard() {
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const dailyCycleProgress = useGameStore((s) => s.dailyCycleProgress);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const questCardCollapsed = useGameStore((s) => s.questCardCollapsed);
+  const toggleQuestCardCollapsed = useGameStore((s) => s.toggleQuestCardCollapsed);
   const completeQuest = useGameStore((s) => s.completeQuest);
   const passQuest = useGameStore((s) => s.passQuest);
   const restorePassedQuests = useGameStore((s) => s.restorePassedQuests);
@@ -42,16 +44,52 @@ export function ActiveQuestCard() {
   const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
   const activeQuest = getActiveQuest(quests, partnerMode, activeRole);
 
+  if (questCardCollapsed) {
+    return (
+      <button
+        type="button"
+        onClick={toggleQuestCardCollapsed}
+        aria-expanded={false}
+        aria-label="Expand active quest card"
+        className="cozy-pill animate-pop-in flex w-full max-w-[366px] items-center justify-between gap-2 px-3.5 py-2 text-left transition hover:bg-[#FFF7FA] active:scale-[0.985]"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="font-display shrink-0 rounded-full bg-[#FFF0F5] px-2.5 py-0.5 text-[10.5px] font-semibold text-[#C24B79]">
+            {activeQuest ? `Quest ${dailyCycleProgress}/3` : '3/3 Done 🌸'}
+          </span>
+          <span className="font-display truncate text-[12.5px] font-semibold text-[#4A3846]">
+            {activeQuest ? activeQuest.title : 'All cozy quests complete!'}
+          </span>
+        </div>
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#FFF0F5] text-[#C24B79]">
+          <ChevronUp className="h-3.5 w-3.5 stroke-[2.6]" />
+        </span>
+      </button>
+    );
+  }
+
   if (!activeQuest) {
     return (
       <section className="cozy-card animate-pop-in w-full max-w-[366px] p-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-display text-sm font-bold text-[#4A3846]">
             All cozy quests complete! 🌸
           </span>
-          <span className="rounded-full bg-[#E3F7ED] px-2.5 py-0.5 text-[11px] font-bold text-[#357D5D]">
-            3/3 Done
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-full bg-[#E3F7ED] px-2.5 py-0.5 text-[11px] font-bold text-[#357D5D]">
+              3/3 Done
+            </span>
+            <button
+              type="button"
+              onClick={toggleQuestCardCollapsed}
+              aria-expanded={true}
+              aria-label="Minimize quest card"
+              title="Minimize quest card"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-[#FFF0F5] text-[#9E788E] transition hover:bg-[#FFE4EE] hover:text-[#D65A8A] active:scale-90"
+            >
+              <ChevronDown className="h-3.5 w-3.5 stroke-[2.6]" />
+            </button>
+          </div>
         </div>
         <p className="mt-1 text-xs text-[#7E6978]">
           {activeRole === 'partner' ? 'Your cozy bear' : 'Your cloud-pup'} is beaming! Ready for
@@ -79,7 +117,7 @@ export function ActiveQuestCard() {
       className="cozy-card animate-pop-in w-full max-w-[366px] px-4 py-3.5"
       aria-label="Active Quest"
     >
-      {/* Header Row: Next quest X/3 + Category + Rewards */}
+      {/* Header Row: Next quest X/3 + Category + Rewards + Minimize */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-display rounded-full bg-[#FFF0F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#C24B79]">
@@ -112,6 +150,16 @@ export function ActiveQuestCard() {
             <Sparkles className="h-3 w-3 text-[#79BCEB]" />
             +{activeQuest.pearlReward}
           </span>
+          <button
+            type="button"
+            onClick={toggleQuestCardCollapsed}
+            aria-expanded={true}
+            aria-label="Minimize quest card"
+            title="Minimize quest card"
+            className="ml-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#FFF0F5] text-[#9E788E] transition hover:bg-[#FFE4EE] hover:text-[#D65A8A] active:scale-90"
+          >
+            <ChevronDown className="h-3.5 w-3.5 stroke-[2.6]" />
+          </button>
         </div>
       </div>
 

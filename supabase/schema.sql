@@ -250,6 +250,7 @@ as $$
 declare
   v_quest public.quests%rowtype;
   v_state public.player_state%rowtype;
+  v_caller_role text;
   v_next_hearts_raw integer;
   v_leveled_up boolean;
   v_next_level integer;
@@ -274,14 +275,22 @@ begin
     raise exception 'Quest not found';
   end if;
 
-  -- Enforce room membership
-  if not exists (
-    select 1
-    from public.room_members rm
-    where rm.room_id = v_quest.room_id
-      and rm.user_id = auth.uid()
-  ) then
+  -- Enforce room membership and resolve caller role
+  select rm.role
+  into v_caller_role
+  from public.room_members rm
+  where rm.room_id = v_quest.room_id
+    and rm.user_id = auth.uid()
+  limit 1;
+
+  if v_caller_role is null then
     raise exception 'Not authorized for this room';
+  end if;
+
+  -- Enforce strict per-account quest isolation (cannot complete another account's quest)
+  if coalesce(v_quest.assigned_to, 'both') <> 'both'
+     and v_quest.assigned_to <> v_caller_role then
+    raise exception 'Not authorized to complete another player''s quest';
   end if;
 
   -- Lock the room's player_state row

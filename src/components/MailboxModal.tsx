@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { FURNITURE_CATALOG } from '../data/furnitureCatalog';
-import { useGameStore } from '../store/useGameStore';
+import { isMailboxMessageForRole, useGameStore } from '../store/useGameStore';
 import type { CottageSlotId, FurnitureItem, MailboxMessage } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 
@@ -37,6 +37,11 @@ export function MailboxModal() {
   const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
+
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
 
   const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
   const claimMailboxMessage = useGameStore((s) => s.claimMailboxMessage);
@@ -65,17 +70,17 @@ export function MailboxModal() {
   const unreadMessages = useMemo(
     () =>
       mailboxMessages
-        .filter((m) => !m.claimed)
+        .filter((m) => !m.claimed && isMailboxMessageForRole(m, activeRole))
         .sort((a, b) => b.createdAt - a.createdAt),
-    [mailboxMessages]
+    [mailboxMessages, activeRole]
   );
 
   const claimedMessages = useMemo(
     () =>
       mailboxMessages
-        .filter((m) => m.claimed)
+        .filter((m) => m.claimed && isMailboxMessageForRole(m, activeRole))
         .sort((a, b) => b.createdAt - a.createdAt),
-    [mailboxMessages]
+    [mailboxMessages, activeRole]
   );
 
   if (!mailboxOpen) return null;
@@ -193,7 +198,7 @@ export function MailboxModal() {
                   All postcards opened 💌
                 </p>
                 <p className="mt-0.5 text-[11px] font-semibold text-[#8A7383]">
-                  New notes &amp; surprise gifts from Partner Mode will pop up here!
+                  New notes &amp; surprise gifts from your partner will pop up here!
                 </p>
               </div>
             ) : (

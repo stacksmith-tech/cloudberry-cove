@@ -19,7 +19,7 @@ import { TabSheet } from './components/TabSheet';
 import { TopHud } from './components/TopHud';
 import { SIT_SPOTS } from './data/worldCatalog';
 import { IslandCanvas } from './scene/IslandCanvas';
-import { getViewModeFromUrl, useGameStore } from './store/useGameStore';
+import { getViewModeFromUrl, isMailboxMessageForRole, useGameStore } from './store/useGameStore';
 import type { CoupleInteractionType } from './types/game';
 import { playCozyChime } from './utils/sound';
 
@@ -32,6 +32,7 @@ const COUPLE_ACTIONS: { id: CoupleInteractionType; emoji: string; label: string 
 export function App() {
   const hydrate = useGameStore((s) => s.hydrate);
   const authStatus = useGameStore((s) => s.authStatus);
+  const syncMode = useGameStore((s) => s.syncMode);
   const viewMode = useGameStore((s) => s.viewMode);
   const userRole = useGameStore((s) => s.userRole);
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
@@ -89,6 +90,32 @@ export function App() {
     }
   }, [viewMode]);
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const s = useGameStore.getState();
+      if (s.photoMode) {
+        s.setPhotoMode(false);
+      } else if (s.settingsOpen) {
+        s.setSettingsOpen(false);
+      } else if (s.mailboxOpen) {
+        s.setMailboxOpen(false);
+      } else if (s.gardenOpen) {
+        s.setGardenOpen(false);
+      } else if (s.cafeOpen) {
+        s.setCafeOpen(false);
+      } else if (s.chatOpen) {
+        s.setChatOpen(false);
+      } else if (s.islandPickerOpen) {
+        s.setIslandPickerOpen(false);
+      } else if (s.decorateMode) {
+        s.setDecorateMode(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
   if (authStatus === 'loading') {
     return (
       <main
@@ -139,7 +166,10 @@ export function App() {
       partnerMode ||
       visitedPartnerView);
 
-  const unreadMailCount = mailboxMessages.filter((m) => !m.claimed).length;
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
+  const unreadMailCount = mailboxMessages.filter(
+    (m) => !m.claimed && isMailboxMessageForRole(m, activeRole)
+  ).length;
 
   const showCoupleBar =
     !photoMode &&

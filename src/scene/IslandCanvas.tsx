@@ -91,6 +91,12 @@ function AvatarBubbleOverlay({
 function IslandOrbitControls() {
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { camera } = useThree();
+  const unlockedIslets = useGameStore((s) => s.worldState.unlockedIslets);
+  const cameraResetNonce = useGameStore((s) => s.cameraResetNonce);
+
+  const hotSpringUnlocked = unlockedIslets.includes('hot-spring');
+  const cafeUnlocked = unlockedIslets.includes('cafe-deck');
+  const maxDist = hotSpringUnlocked || cafeUnlocked ? 16.5 : 13.8;
 
   useEffect(() => {
     camera.position.set(0.35, 6.7, 11.6);
@@ -99,15 +105,51 @@ function IslandOrbitControls() {
       controls.target.set(0, 0.45, -0.25);
       controls.update();
     }
-  }, [camera]);
+  }, [camera, cameraResetNonce]);
 
   useFrame(() => {
     const controls = controlsRef.current;
     if (!controls) return;
-    // Gently clamp pan target so players can pan smoothly over to both Bridge Islets
-    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -9.2, 9.2);
-    controls.target.y = THREE.MathUtils.clamp(controls.target.y, 0.3, 1.15);
-    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -5.5, 7.8);
+
+    const minX = cafeUnlocked ? -8.4 : -4.4;
+    const maxX = hotSpringUnlocked ? 8.6 : 4.4;
+    const minZ = -4.2;
+    const maxZ = cafeUnlocked ? 6.2 : 5.2;
+
+    const prevX = controls.target.x;
+    const prevY = controls.target.y;
+    const prevZ = controls.target.z;
+
+    controls.target.x = THREE.MathUtils.clamp(prevX, minX, maxX);
+    controls.target.y = THREE.MathUtils.clamp(prevY, 0.3, 1.1);
+    controls.target.z = THREE.MathUtils.clamp(prevZ, minZ, maxZ);
+
+    // Shift camera by the exact target clamp delta so hitting a border stops smoothly
+    const dx = controls.target.x - prevX;
+    const dy = controls.target.y - prevY;
+    const dz = controls.target.z - prevZ;
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+    }
+
+    // Keep camera comfortably above ocean water & within island orbit distance
+    if (camera.position.y < 1.4) {
+      camera.position.y = 1.4;
+    }
+    const camOffsetX = camera.position.x - controls.target.x;
+    const camOffsetY = camera.position.y - controls.target.y;
+    const camOffsetZ = camera.position.z - controls.target.z;
+    const camDist = Math.hypot(camOffsetX, camOffsetY, camOffsetZ);
+    if (camDist > maxDist && camDist > 0.001) {
+      const scale = maxDist / camDist;
+      camera.position.set(
+        controls.target.x + camOffsetX * scale,
+        Math.max(1.4, controls.target.y + camOffsetY * scale),
+        controls.target.z + camOffsetZ * scale
+      );
+    }
   });
 
   return (
@@ -118,10 +160,10 @@ function IslandOrbitControls() {
       enableDamping
       dampingFactor={0.075}
       rotateSpeed={0.65}
-      panSpeed={0.55}
+      panSpeed={0.52}
       zoomSpeed={0.65}
       minDistance={5.4}
-      maxDistance={18.8}
+      maxDistance={maxDist}
       minPolarAngle={Math.PI * 0.2}
       maxPolarAngle={Math.PI * 0.43}
       enablePan
@@ -132,6 +174,7 @@ function IslandOrbitControls() {
 function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { camera } = useThree();
+  const cameraResetNonce = useGameStore((s) => s.cameraResetNonce);
 
   useEffect(() => {
     // Frame the entire cutaway dollhouse cleanly on 390x844 mobile portrait
@@ -146,14 +189,32 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
       controls.target.set(0.05, decorateMode ? -1.4 : 0.25, 0.05);
       controls.update();
     }
-  }, [camera, decorateMode]);
+  }, [camera, decorateMode, cameraResetNonce]);
 
   useFrame(() => {
     const controls = controlsRef.current;
     if (!controls) return;
-    controls.target.x = THREE.MathUtils.clamp(controls.target.x, -1.6, 1.6);
-    controls.target.y = THREE.MathUtils.clamp(controls.target.y, -2.2, 1.4);
-    controls.target.z = THREE.MathUtils.clamp(controls.target.z, -1.6, 1.6);
+
+    const prevX = controls.target.x;
+    const prevY = controls.target.y;
+    const prevZ = controls.target.z;
+
+    controls.target.x = THREE.MathUtils.clamp(prevX, -1.1, 1.1);
+    controls.target.y = THREE.MathUtils.clamp(prevY, -1.8, 1.0);
+    controls.target.z = THREE.MathUtils.clamp(prevZ, -1.1, 1.1);
+
+    const dx = controls.target.x - prevX;
+    const dy = controls.target.y - prevY;
+    const dz = controls.target.z - prevZ;
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+    }
+
+    if (camera.position.y < 1.8) {
+      camera.position.y = 1.8;
+    }
   });
 
   return (
@@ -164,14 +225,14 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
       enableDamping
       dampingFactor={0.075}
       rotateSpeed={0.6}
-      panSpeed={0.5}
+      panSpeed={0.45}
       zoomSpeed={0.65}
-      minDistance={5.2}
-      maxDistance={19.5}
+      minDistance={5.6}
+      maxDistance={15.2}
       minPolarAngle={Math.PI * 0.2}
-      maxPolarAngle={Math.PI * 0.42}
-      minAzimuthAngle={0.08}
-      maxAzimuthAngle={Math.PI * 0.46}
+      maxPolarAngle={Math.PI * 0.41}
+      minAzimuthAngle={0.12}
+      maxAzimuthAngle={Math.PI * 0.44}
       enablePan
     />
   );
@@ -253,7 +314,7 @@ export function IslandCanvas() {
       <Canvas
         id="cloudberry-canvas"
         dpr={[1, 2]}
-        camera={{ position: [0.35, 6.7, 11.6], fov: 40, near: 0.1, far: 95 }}
+        camera={{ position: [0.35, 6.7, 11.6], fov: 40, near: 0.1, far: 120 }}
         gl={{
           antialias: true,
           alpha: true,
@@ -319,7 +380,7 @@ export function IslandCanvas() {
           </>
         ) : (
           <>
-            <fog attach="fog" args={[sky.fog, 18, 48]} />
+            <fog attach="fog" args={[sky.fog, 24, 66]} />
 
             {/* Dynamic real-time sky & weather lighting */}
             <hemisphereLight args={[sky.hemiSky, sky.hemiGround, sky.hemiIntensity]} />

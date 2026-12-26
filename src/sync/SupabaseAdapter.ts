@@ -425,9 +425,17 @@ function mapMailboxMessages(raw: unknown): MailboxMessage[] {
         : null;
     const createdAt =
       typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? m.createdAt : Date.now();
+    const fromRole: RoomRole | undefined =
+      m.fromRole === 'partner' || m.fromRole === 'player' ? m.fromRole : undefined;
+    const toRole: QuestAssignee | undefined =
+      m.toRole === 'partner' || m.toRole === 'player' || m.toRole === 'both'
+        ? m.toRole
+        : undefined;
     messages.push({
       id: m.id,
       fromName,
+      ...(fromRole ? { fromRole } : {}),
+      ...(toRole ? { toRole } : {}),
       note,
       pearlsGift,
       furnitureGiftId,

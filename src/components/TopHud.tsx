@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, Heart, Music, Settings, Sparkles, Star, Users, VolumeX } from 'lucide-react';
+import {
+  ChevronDown,
+  Heart,
+  LocateFixed,
+  Music,
+  Settings,
+  Sparkles,
+  Star,
+  Users,
+  VolumeX,
+} from 'lucide-react';
 import { ISLANDS } from '../data/catalog';
 import { useGameStore } from '../store/useGameStore';
 import { cozyAudioEngine } from '../utils/ambientAudio';
@@ -32,6 +42,7 @@ export function TopHud() {
   const musicEnabled = useGameStore((s) => s.musicEnabled);
   const ambientEnabled = useGameStore((s) => s.ambientEnabled);
   const toggleAudioQuick = useGameStore((s) => s.toggleAudioQuick);
+  const resetCamera = useGameStore((s) => s.resetCamera);
 
   const audioActive = musicEnabled || ambientEnabled;
 
@@ -215,30 +226,42 @@ export function TopHud() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            cozyAudioEngine.unlock();
-            toggleAudioQuick();
-          }}
-          aria-label={audioActive ? 'Mute music and ambience' : 'Play chill music and ambience'}
-          aria-pressed={audioActive}
-          className={`cozy-pill flex h-8 items-center gap-1.5 px-2.5 text-[11px] font-bold transition active:scale-95 ${
-            audioActive ? 'text-[#B84573]' : 'text-[#9A8593]'
-          }`}
-        >
-          {audioActive ? (
-            <>
-              <Music className="h-3.5 w-3.5 text-[#D65A8A]" />
-              <span className="font-display">Chill</span>
-            </>
-          ) : (
-            <>
-              <VolumeX className="h-3.5 w-3.5" />
-              <span className="font-display">Muted</span>
-            </>
-          )}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={resetCamera}
+            aria-label="Center camera"
+            title="Center camera"
+            className="cozy-pill flex h-8 w-8 items-center justify-center text-[#7E6676] transition hover:text-[#D65A8A] active:scale-95"
+          >
+            <LocateFixed className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              cozyAudioEngine.unlock();
+              toggleAudioQuick();
+            }}
+            aria-label={audioActive ? 'Mute music and ambience' : 'Play chill music and ambience'}
+            aria-pressed={audioActive}
+            className={`cozy-pill flex h-8 items-center gap-1.5 px-2.5 text-[11px] font-bold transition active:scale-95 ${
+              audioActive ? 'text-[#B84573]' : 'text-[#9A8593]'
+            }`}
+          >
+            {audioActive ? (
+              <>
+                <Music className="h-3.5 w-3.5 text-[#D65A8A]" />
+                <span className="font-display">Chill</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="h-3.5 w-3.5" />
+                <span className="font-display">Muted</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </header>
   );

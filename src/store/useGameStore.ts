@@ -120,6 +120,8 @@ export interface GameStore extends PersistedGameState {
   // Ephemeral UI & 3D runtime state
   hydrated: boolean;
   activeTab: TabId;
+  questCardCollapsed: boolean;
+  cameraResetNonce: number;
   settingsOpen: boolean;
   islandPickerOpen: boolean;
   sceneLocation: SceneLocation;
@@ -140,6 +142,8 @@ export interface GameStore extends PersistedGameState {
 
   // UI & Settings actions
   setActiveTab: (tab: TabId) => void;
+  toggleQuestCardCollapsed: () => void;
+  resetCamera: () => void;
   setSettingsOpen: (open: boolean) => void;
   setIslandPickerOpen: (open: boolean) => void;
   setAvatarTarget: (target: [number, number, number]) => void;
@@ -432,9 +436,17 @@ function sanitizeMailboxMessages(raw: unknown): MailboxMessage[] {
         : null;
     const createdAt =
       typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? m.createdAt : Date.now();
+    const fromRole: RoomRole | undefined =
+      m.fromRole === 'partner' || m.fromRole === 'player' ? m.fromRole : undefined;
+    const toRole: QuestAssignee | undefined =
+      m.toRole === 'partner' || m.toRole === 'player' || m.toRole === 'both'
+        ? m.toRole
+        : undefined;
     clean.push({
       id: m.id,
       fromName,
+      ...(fromRole ? { fromRole } : {}),
+      ...(toRole ? { toRole } : {}),
       note,
       pearlsGift,
       furnitureGiftId,
@@ -668,6 +680,21 @@ function clampReward(value: number, max = 500): number {
   return Math.max(0, Math.min(max, Math.round(value)));
 }
 
+export function isMailboxMessageForRole(msg: MailboxMessage, role: RoomRole): boolean {
+  return !msg.toRole || msg.toRole === 'both' || msg.toRole === role;
+}
+
+export function canRoleCompleteQuest(quest: Quest, role: RoomRole): boolean {
+  return !quest.assignedTo || quest.assignedTo === 'both' || quest.assignedTo === role;
+}
+
+function canRoleManageQuest(quest: Quest, role: RoomRole): boolean {
+  if (quest.createdBy) {
+    return quest.createdBy === role;
+  }
+  return canRoleCompleteQuest(quest, role);
+}
+
 export function getVisibleQuests(
   quests: Quest[],
   partnerMode: boolean,
@@ -675,7 +702,7 @@ export function getVisibleQuests(
 ): Quest[] {
   return quests.filter((q) => {
     if (!partnerMode && q.partnerOnly) return false;
-    if (activeRole && q.assignedTo && q.assignedTo !== 'both' && q.assignedTo !== activeRole) {
+    if (activeRole && !canRoleCompleteQuest(q, activeRole)) {
       return false;
     }
     return true;
@@ -696,6 +723,38 @@ export function getActiveQuest(
 
 const AUDIO_PREFS_KEY = 'cloudberry_audio_prefs_v1';
 const TIME_OF_DAY_PREF_KEY = 'cloudberry_tod_mode_v1';
+const UI_PREFS_KEY = 'cloudberry_ui_prefs_v1';
+
+interface LocalUiPrefs {
+  questCardCollapsed: boolean;
+}
+
+function loadLocalUiPrefs(): LocalUiPrefs {
+  const defaults: LocalUiPrefs = { questCardCollapsed: false };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<LocalUiPrefs>;
+    return {
+      questCardCollapsed:
+        typeof parsed.questCardCollapsed === 'boolean'
+          ? parsed.questCardCollapsed
+          : defaults.questCardCollapsed,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveLocalUiPrefs(prefs: LocalUiPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore Safari private browsing restrictions
+  }
+}
 
 function loadLocalTimeOfDayMode(): TimeOfDayMode {
   if (typeof window === 'undefined') return 'auto';
@@ -767,6 +826,7 @@ function saveLocalAudioPrefs(prefs: LocalAudioPrefs): void {
 
 const initialAudioPrefs = loadLocalAudioPrefs();
 const initialTimeOfDayMode = loadLocalTimeOfDayMode();
+const initialUiPrefs = loadLocalUiPrefs();
 const initial = createInitialPersistedState();
 const initialConfiguredSupabase = isSupabaseConfigured();
 
@@ -1167,6 +1227,8 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     hydrated: false,
     activeTab: 'explore',
+    questCardCollapsed: initialUiPrefs.questCardCollapsed,
+    cameraResetNonce: 0,
     settingsOpen: false,
     islandPickerOpen: false,
     sceneLocation: 'island',
@@ -1419,6 +1481,17 @@ export const useGameStore = create<GameStore>((set, get) => {
         ...(tab !== 'explore' ? { chatOpen: false } : {}),
       }),
 
+    toggleQuestCardCollapsed: () => {
+      const next = !get().questCardCollapsed;
+      saveLocalUiPrefs({ questCardCollapsed: next });
+      set({ questCardCollapsed: next });
+    },
+
+    resetCamera: () =>
+      set((prev) => ({
+        cameraResetNonce: prev.cameraResetNonce + 1,
+      })),
+
     setSettingsOpen: (open) =>
       set({
         settingsOpen: open,
@@ -1570,8 +1643,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (inFlightCompletions.has(questId)) return;
 
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const target = state.quests.find((q) => q.id === questId);
-      if (!target || target.completed) return;
+      if (!target || target.completed || !canRoleCompleteQuest(target, activeRole)) return;
 
       inFlightCompletions.add(questId);
 
@@ -1616,7 +1690,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         confettiNonce: state.confettiNonce + 1,
         updatedAt: now,
         toast: pushToast(
-          leveledUp ? `Level ${nextLevel}! Cloud-pup is thrilled!` : 'Quest complete!',
+          leveledUp
+            ? `Level ${nextLevel}! ${activeRole === 'partner' ? 'Your cozy bear' : 'Cloud-pup'} is thrilled!`
+            : 'Quest complete!',
           earnedStars,
           earnedPearls
         ),
@@ -1665,15 +1741,19 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     passQuest: (questId) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const target = state.quests.find((q) => q.id === questId);
-      if (!target || target.completed) return;
+      if (!target || target.completed || !canRoleCompleteQuest(target, activeRole)) return;
 
       const rollback = { quests: state.quests, updatedAt: state.updatedAt };
-      const visibleUnfinished = getVisibleQuests(state.quests, state.partnerMode).filter(
-        (q) => !q.completed
-      );
+      const visibleUnfinished = getVisibleQuests(
+        state.quests,
+        state.partnerMode,
+        activeRole
+      ).filter((q) => !q.completed);
+      const visibleIds = new Set(visibleUnfinished.map((q) => q.id));
 
-      // If passing the last unpassed quest, cycle all passed ones back so the card stays fresh
+      // If passing the last unpassed quest, cycle all passed ones for this player back
       const remainingUnpassed = visibleUnfinished.filter((q) => !q.passed && q.id !== questId);
       const resetAllPassed = remainingUnpassed.length === 0;
 
@@ -1681,7 +1761,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         if (q.id === questId) {
           return { ...q, passed: true };
         }
-        if (resetAllPassed && !q.completed) {
+        if (resetAllPassed && !q.completed && visibleIds.has(q.id)) {
           return { ...q, passed: false };
         }
         return q;
@@ -1710,7 +1790,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       ];
       if (resetAllPassed) {
         for (const q of state.quests) {
-          if (q.id !== questId && !q.completed && q.passed) {
+          if (q.id !== questId && !q.completed && q.passed && visibleIds.has(q.id)) {
             cloudUpdates.push(cloud.adapter.updateQuest(cloud.roomId, q.id, { passed: false }));
           }
         }
@@ -1921,8 +2001,9 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     editQuest: (questId, patch) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const target = state.quests.find((q) => q.id === questId);
-      if (!target || target.completed) return;
+      if (!target || target.completed || !canRoleManageQuest(target, activeRole)) return;
 
       const cleanPatch: QuestUpdatePatch = {};
       if (patch.title !== undefined) {
@@ -1969,8 +2050,9 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     deleteQuest: (questId) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const target = state.quests.find((q) => q.id === questId);
-      if (!target) return;
+      if (!target || !canRoleManageQuest(target, activeRole)) return;
 
       const rollback = { quests: state.quests, updatedAt: state.updatedAt };
 
@@ -2017,6 +2099,10 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     restorePassedQuests: () => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const visibleIds = new Set(
+        getVisibleQuests(state.quests, state.partnerMode, activeRole).map((q) => q.id)
+      );
       const rollback = {
         quests: state.quests,
         dailyCycleProgress: state.dailyCycleProgress,
@@ -2025,9 +2111,12 @@ export const useGameStore = create<GameStore>((set, get) => {
       const cloud = getCloudContext(state);
 
       set((prev) => ({
-        quests: prev.quests.map((q) =>
-          cloud ? { ...q, passed: false } : { ...q, completed: false, passed: false, completedAt: null }
-        ),
+        quests: prev.quests.map((q) => {
+          if (!visibleIds.has(q.id)) return q;
+          return cloud
+            ? { ...q, passed: false }
+            : { ...q, completed: false, passed: false, completedAt: null };
+        }),
         dailyCycleProgress: 1,
         updatedAt: Date.now(),
         toast: pushToast('Fresh set of daily quests ready!'),
@@ -2038,7 +2127,14 @@ export const useGameStore = create<GameStore>((set, get) => {
         return;
       }
 
-      void cloud.adapter.restorePassedQuests(cloud.roomId).catch(() => {
+      const toUnpass = state.quests.filter(
+        (q) => visibleIds.has(q.id) && !q.completed && q.passed
+      );
+      if (toUnpass.length === 0) return;
+
+      void Promise.all(
+        toUnpass.map((q) => cloud.adapter.updateQuest(cloud.roomId, q.id, { passed: false }))
+      ).catch(() => {
         set({
           ...rollback,
           toast: pushToast('Could not refresh quests — please try again.'),
@@ -2630,6 +2726,8 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     sendPartnerMail: (input) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
+      const otherRole: RoomRole = activeRole === 'partner' ? 'player' : 'partner';
       const pearlsGift = clampReward(input.pearlsGift, 500);
       const validGift =
         input.furnitureGiftId && VALID_FURNITURE_MAP.has(input.furnitureGiftId)
@@ -2639,7 +2737,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (pearlsGift <= 0 && !validGift && !trimmedNote) return;
 
       const fromName =
-        (input.fromName ?? state.partnerName).trim().slice(0, 24) || 'Mochi';
+        (input.fromName ?? (activeRole === 'partner' ? state.partnerName : 'Cloud-Pup'))
+          .trim()
+          .slice(0, 24) || 'Mochi';
       const note =
         trimmedNote ||
         (validGift
@@ -2650,6 +2750,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       const newMessage: MailboxMessage = {
         id: createQuestId(),
         fromName,
+        fromRole: activeRole,
+        toRole: input.toRole ?? otherRole,
         note,
         pearlsGift,
         furnitureGiftId: validGift,
@@ -2679,8 +2781,9 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     claimMailboxMessage: (messageId) => {
       const state = get();
+      const activeRole = getActivePersonaRole(state);
       const target = state.mailboxMessages.find((m) => m.id === messageId);
-      if (!target || target.claimed) return;
+      if (!target || target.claimed || !isMailboxMessageForRole(target, activeRole)) return;
 
       const rollback = {
         pearls: state.pearls,

@@ -178,6 +178,8 @@ export interface CottageState {
 export interface MailboxMessage {
   id: string;
   fromName: string;
+  fromRole?: RoomRole;
+  toRole?: QuestAssignee;
   note: string;
   pearlsGift: number;
   furnitureGiftId?: string | null;
@@ -190,6 +192,7 @@ export interface SendPartnerMailInput {
   pearlsGift: number;
   furnitureGiftId?: string | null;
   fromName?: string;
+  toRole?: QuestAssignee;
 }
 
 export interface Quest {

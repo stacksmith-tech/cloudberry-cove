@@ -2,7 +2,7 @@ import { useMemo, useRef } from 'react';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
-import { useGameStore } from '../store/useGameStore';
+import { isMailboxMessageForRole, useGameStore } from '../store/useGameStore';
 import type { IslandPalette } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 import { ISLAND_HILLS, IslandLandmarks, getIslandSurfaceY } from './IslandLandmarks';
@@ -88,10 +88,15 @@ export function IslandWorld() {
   const startFishing = useGameStore((s) => s.startFishing);
   const unlockedIslets = useGameStore((s) => s.worldState.unlockedIslets);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const syncMode = useGameStore((s) => s.syncMode);
+  const userRole = useGameStore((s) => s.userRole);
+  const localPersonaRole = useGameStore((s) => s.localPersonaRole);
+
+  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
 
   const hasUnreadMail = useMemo(
-    () => mailboxMessages.some((m) => !m.claimed),
-    [mailboxMessages]
+    () => mailboxMessages.some((m) => !m.claimed && isMailboxMessageForRole(m, activeRole)),
+    [mailboxMessages, activeRole]
   );
 
   const island = useMemo(
@@ -218,7 +223,7 @@ export function IslandWorld() {
     <group>
       {/* Pastel Ocean Water */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.42, 0]}>
-        <circleGeometry args={[38, 40]} />
+        <circleGeometry args={[70, 48]} />
         <meshStandardMaterial color={palette.water} roughness={0.25} metalness={0.04} />
       </mesh>
 

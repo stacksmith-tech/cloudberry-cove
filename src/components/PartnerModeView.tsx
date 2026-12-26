@@ -104,6 +104,7 @@ export function PartnerModeView() {
   const activeIslandId = useGameStore((s) => s.activeIslandId);
   const partnerName = useGameStore((s) => s.partnerName);
   const cottageState = useGameStore((s) => s.cottageState);
+  const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const syncMode = useGameStore((s) => s.syncMode);
   const userRole = useGameStore((s) => s.userRole);
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
@@ -141,16 +142,30 @@ export function PartnerModeView() {
   const currentIsland = ISLANDS.find((i) => i.id === activeIslandId) ?? ISLANDS[0];
 
   const activeQuests = useMemo(
-    () => quests.filter((q) => !q.completed),
-    [quests]
+    () =>
+      quests.filter(
+        (q) => !q.completed && q.assignedTo === recipientRole && q.createdBy === activeRole
+      ),
+    [quests, recipientRole, activeRole]
   );
 
   const completedQuests = useMemo(
     () =>
       quests
-        .filter((q) => q.completed)
+        .filter(
+          (q) => q.completed && q.assignedTo === recipientRole && q.createdBy === activeRole
+        )
         .sort((a, b) => getCompletedTimestamp(b) - getCompletedTimestamp(a)),
-    [quests]
+    [quests, recipientRole, activeRole]
+  );
+
+  const sentPostcards = useMemo(
+    () =>
+      mailboxMessages
+        .filter((m) => m.fromRole === activeRole || m.toRole === recipientRole)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 5),
+    [mailboxMessages, activeRole, recipientRole]
   );
 
   const giftableFurniture = useMemo(
@@ -178,6 +193,7 @@ export function PartnerModeView() {
       pearlsGift: amount,
       furnitureGiftId: selectedFurnitureGiftId || null,
       fromName: senderDisplayName,
+      toRole: recipientRole,
     });
     setMailNote('');
     setSelectedFurnitureGiftId('');
@@ -484,6 +500,35 @@ export function PartnerModeView() {
                 <span>+10 🦪 Big Gift</span>
               </button>
             </div>
+
+            {sentPostcards.length > 0 && (
+              <div className="mt-3 border-t border-[#F2E0EA]/80 pt-2.5">
+                <span className="mb-1.5 block text-[10px] font-extrabold tracking-wide text-[#9A8493] uppercase">
+                  Sent to {recipientLabel}
+                </span>
+                <div className="flex flex-col gap-1.5">
+                  {sentPostcards.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#F3E4EC] bg-white/85 px-2.5 py-1.5"
+                    >
+                      <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[#5C4756]">
+                        {msg.note}
+                      </p>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${
+                          msg.claimed
+                            ? 'bg-[#E3F7ED] text-[#2D7A56]'
+                            : 'bg-[#FFF3DA] text-[#9A6A24]'
+                        }`}
+                      >
+                        {msg.claimed ? '✓ Opened!' : 'Delivered'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Quick-Add Quest Form */}
@@ -678,7 +723,7 @@ export function PartnerModeView() {
           <section aria-label="Active Quests" className="cozy-card p-3.5">
             <div className="mb-2.5 flex items-center justify-between px-0.5">
               <h2 className="font-display text-[14px] font-bold text-[#4A3846]">
-                Active Quests
+                Quests Given to {recipientLabel}
               </h2>
               <span className="rounded-full bg-[#FFEAF2] px-2.5 py-0.5 text-[10px] font-extrabold text-[#B84371]">
                 {activeQuests.length}
@@ -688,10 +733,11 @@ export function PartnerModeView() {
             {activeQuests.length === 0 ? (
               <div className="rounded-2xl border border-[#F3E4EC] bg-[#FFF8FA] px-3 py-4 text-center">
                 <p className="font-display text-xs font-bold text-[#4A3846]">
-                  No active quests right now 🌸
+                  No active quests given yet 🌸
                 </p>
                 <p className="mt-0.5 text-[11px] font-semibold text-[#8A7383]">
-                  Send a gentle quest above and it&apos;ll appear on her island!
+                  Send a gentle quest above and it&apos;ll appear for {recipientLabel} (their private
+                  tasks stay hidden)!
                 </p>
               </div>
             ) : (
@@ -961,7 +1007,7 @@ export function PartnerModeView() {
             {completedQuests.length === 0 ? (
               <div className="rounded-2xl border border-[#E5F4EC] bg-[#F7FDF9] px-3 py-4 text-center">
                 <p className="text-[11px] font-semibold text-[#5E8672]">
-                  Completed quests will pop in here live the moment she taps{' '}
+                  Quests you gave will pop in here live the moment {recipientLabel} taps{' '}
                   <span className="font-bold">✓ I did it!</span> ✨
                 </p>
               </div>

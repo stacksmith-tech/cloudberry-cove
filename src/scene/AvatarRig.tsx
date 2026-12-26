@@ -35,6 +35,40 @@ interface HeartParticle {
 const SPARKLE_COLORS = ['#FFD166', '#FF9BBF', '#9AD9FF', '#C7A9F5', '#95E3C2'];
 const HEART_COLORS = ['#FF7EA8', '#FFA3C5', '#FF6B9E', '#FFB8D0', '#FF93B8'];
 
+type IslandWalkZone = 'main' | 'hot-spring' | 'cafe-deck';
+
+function getIslandWalkZone(x: number, z: number): IslandWalkZone {
+  if (x > 6.55) return 'hot-spring';
+  if (x < -6.15 && z > 1.3) return 'cafe-deck';
+  return 'main';
+}
+
+function buildBridgeWaypoints(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number
+): [number, number][] {
+  const fromZone = getIslandWalkZone(fromX, fromZ);
+  const toZone = getIslandWalkZone(toX, toZ);
+  if (fromZone === toZone) return [];
+
+  const points: [number, number][] = [];
+  if (fromZone === 'hot-spring') {
+    points.push([7.4, -0.55], [5.6, -0.55]);
+  } else if (fromZone === 'cafe-deck') {
+    points.push([-6.95, 3.25], [-5.2, 2.62]);
+  }
+
+  if (toZone === 'hot-spring') {
+    points.push([5.6, -0.55], [7.4, -0.55]);
+  } else if (toZone === 'cafe-deck') {
+    points.push([-5.2, 2.62], [-6.95, 3.25]);
+  }
+
+  return points;
+}
+
 export interface AvatarRigProps {
   /** Character species: signature Cloud-Pup or adorable chibi Boy Bear */
   species?: AvatarSpecies;
@@ -138,6 +172,8 @@ export function AvatarRig({
   }, []);
 
   const currentPos = useRef(new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]));
+  const waypointsRef = useRef<[number, number][]>([]);
+  const lastWalkGoalRef = useRef<[number, number]>([initialPos[0], initialPos[2]]);
   const currentYaw = useRef(
     activeSitSpot
       ? activeSitSpot.yaw
@@ -284,27 +320,56 @@ export function AvatarRig({
       const target = effectiveMode === 'local' ? avatarTargetRef.current : remoteTargetRef.current;
       const targetX = target[0];
       const targetZ = target[2];
-      const dx = targetX - currentPos.current.x;
-      const dz = targetZ - currentPos.current.z;
-      const dist = Math.hypot(dx, dz);
 
+      if (
+        Math.abs(targetX - lastWalkGoalRef.current[0]) > 0.02 ||
+        Math.abs(targetZ - lastWalkGoalRef.current[1]) > 0.02
+      ) {
+        lastWalkGoalRef.current = [targetX, targetZ];
+        waypointsRef.current = buildBridgeWaypoints(
+          currentPos.current.x,
+          currentPos.current.z,
+          targetX,
+          targetZ
+        );
+      }
+
+      const finalDist = Math.hypot(targetX - currentPos.current.x, targetZ - currentPos.current.z);
       currentPos.current.y += (0 - currentPos.current.y) * Math.min(1, delta * 10);
 
-      if (effectiveMode === 'remote' && dist > 8.5) {
+      if (effectiveMode === 'remote' && finalDist > 14) {
         // Snap across large scene jumps
+        waypointsRef.current = [];
         currentPos.current.set(targetX, 0, targetZ);
-      } else if (dist > 0.06) {
-        isWalking = true;
-        const speed = 2.65;
-        const step = Math.min(dist, speed * delta);
-        currentPos.current.x += (dx / dist) * step;
-        currentPos.current.z += (dz / dist) * step;
+      } else {
+        while (waypointsRef.current.length > 0) {
+          const [wx, wz] = waypointsRef.current[0];
+          if (Math.hypot(wx - currentPos.current.x, wz - currentPos.current.z) <= 0.18) {
+            waypointsRef.current.shift();
+          } else {
+            break;
+          }
+        }
 
-        const desiredYaw = Math.atan2(dx, dz);
-        let diff = desiredYaw - currentYaw.current;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        currentYaw.current += diff * Math.min(1, delta * 10);
+        const [stepTargetX, stepTargetZ] =
+          waypointsRef.current.length > 0 ? waypointsRef.current[0] : [targetX, targetZ];
+        const dx = stepTargetX - currentPos.current.x;
+        const dz = stepTargetZ - currentPos.current.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist > 0.06) {
+          isWalking = true;
+          const speed = 2.65;
+          const step = Math.min(dist, speed * delta);
+          currentPos.current.x += (dx / dist) * step;
+          currentPos.current.z += (dz / dist) * step;
+
+          const desiredYaw = Math.atan2(dx, dz);
+          let diff = desiredYaw - currentYaw.current;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          currentYaw.current += diff * Math.min(1, delta * 10);
+        }
       }
     } else {
       // Static buddy: settle gently on buddyPosition and face toward the local avatar

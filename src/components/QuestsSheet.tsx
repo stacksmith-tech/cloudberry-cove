@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -101,6 +101,10 @@ export function QuestsSheet() {
   const [oneCoop, setOneCoop] = useState(false);
   const [oneAssignee, setOneAssignee] = useState<QuestAssignee>(activeRole);
 
+  useEffect(() => {
+    setOneAssignee(activeRole);
+  }, [activeRole]);
+
   const [showCompleted, setShowCompleted] = useState(false);
 
   const visible = getVisibleQuests(quests, partnerMode, activeRole);
@@ -160,6 +164,7 @@ export function QuestsSheet() {
     playCozyChime(soundEnabled);
     setOneTitle('');
     setOneCoop(false);
+    setOneAssignee(activeRole);
     setMode('list');
   };
 
