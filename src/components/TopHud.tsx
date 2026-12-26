@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ChevronDown,
+  EyeOff,
   Heart,
   LocateFixed,
   Music,
@@ -43,6 +44,7 @@ export function TopHud() {
   const ambientEnabled = useGameStore((s) => s.ambientEnabled);
   const toggleAudioQuick = useGameStore((s) => s.toggleAudioQuick);
   const resetCamera = useGameStore((s) => s.resetCamera);
+  const setUiHidden = useGameStore((s) => s.setUiHidden);
 
   const audioActive = musicEnabled || ambientEnabled;
 
@@ -227,6 +229,16 @@ export function TopHud() {
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setUiHidden(true)}
+            aria-label="Hide UI"
+            title="Hide UI"
+            className="cozy-pill flex h-8 w-8 items-center justify-center text-[#7E6676] transition hover:text-[#D65A8A] active:scale-95"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={resetCamera}

@@ -20,6 +20,7 @@ const TABS: { id: TabId; label: string; Icon: typeof Compass }[] = [
 
 export function BottomDock() {
   const activeTab = useGameStore((s) => s.activeTab);
+  const exploreMinimized = useGameStore((s) => s.exploreMinimized);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
 
   return (
@@ -29,12 +30,19 @@ export function BottomDock() {
     >
       {TABS.map(({ id, label, Icon }) => {
         const active = activeTab === id;
+        const title =
+          id === 'explore' && active
+            ? exploreMinimized
+              ? 'Tap Explore to show quest card'
+              : 'Tap Explore again to minimize'
+            : undefined;
         return (
           <button
             key={id}
             type="button"
             onClick={() => setActiveTab(id)}
             aria-current={active ? 'page' : undefined}
+            title={title}
             className={`flex flex-col items-center justify-center gap-0.5 rounded-full py-1.5 transition active:scale-95 ${
               active
                 ? 'bg-[#D65A8A] text-white shadow-[0_4px_12px_rgba(214,90,138,0.32)]'

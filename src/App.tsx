@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Eye, Loader2, Sparkles } from 'lucide-react';
 import { ActiveQuestCard } from './components/ActiveQuestCard';
 import { AmbientAudioController } from './components/AmbientAudioController';
 import { BottomDock } from './components/BottomDock';
@@ -40,6 +40,9 @@ export function App() {
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
   const partnerMode = useGameStore((s) => s.partnerMode);
   const activeTab = useGameStore((s) => s.activeTab);
+  const exploreMinimized = useGameStore((s) => s.exploreMinimized);
+  const uiHidden = useGameStore((s) => s.uiHidden);
+  const setUiHidden = useGameStore((s) => s.setUiHidden);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
   const cottageState = useGameStore((s) => s.cottageState);
   const worldState = useGameStore((s) => s.worldState);
@@ -95,6 +98,8 @@ export function App() {
       const s = useGameStore.getState();
       if (s.photoMode) {
         s.setPhotoMode(false);
+      } else if (s.uiHidden) {
+        s.setUiHidden(false);
       } else if (s.settingsOpen) {
         s.setSettingsOpen(false);
       } else if (s.mailboxOpen) {
@@ -218,6 +223,50 @@ export function App() {
 
       {photoMode ? (
         <PhotoModeOverlay />
+      ) : uiHidden ? (
+        <>
+          {/* Clean full-screen 3D view with a subtle 1-tap Show UI pill in top-right corner */}
+          <div
+            className="pointer-events-none fixed top-0 right-0 z-30 flex justify-end"
+            style={{
+              paddingTop: 'calc(var(--safe-top) + 10px)',
+              paddingRight: 'calc(var(--safe-right) + 12px)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setUiHidden(false)}
+              aria-label="Show UI"
+              title="Show UI"
+              className="pointer-events-auto font-display inline-flex items-center gap-1.5 rounded-full border border-white/85 bg-[#FFFDF9]/80 px-3 py-1.5 text-[11px] font-bold text-[#6E5666] shadow-[0_6px_18px_rgba(124,78,104,0.16)] backdrop-blur-md transition hover:bg-[#FFFDF9] hover:text-[#D65A8A] active:scale-95"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>Show UI</span>
+            </button>
+          </div>
+
+          {fishing.phase !== 'idle' && (
+            <div
+              className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3"
+              style={{
+                paddingBottom: 'calc(var(--safe-bottom) + 12px)',
+                paddingLeft: 'calc(var(--safe-left) + 12px)',
+                paddingRight: 'calc(var(--safe-right) + 12px)',
+              }}
+            >
+              <div className="pointer-events-auto flex w-full justify-center">
+                <FishingOverlay />
+              </div>
+            </div>
+          )}
+
+          {/* Modals still open if user taps 3D Mailbox, Garden, Boat, or Café */}
+          <MailboxModal />
+          <GardenModal />
+          <CafeModal />
+          <MysteryBoatModal />
+          <SettingsModal />
+        </>
       ) : (
         <>
           {/* Top Floating HUD */}
@@ -258,6 +307,7 @@ export function App() {
             {showReturnToPartner &&
               sceneLocation === 'island' &&
               activeTab === 'explore' &&
+              !exploreMinimized &&
               fishing.phase === 'idle' &&
               !chatOpen && (
                 <button
@@ -454,7 +504,11 @@ export function App() {
                 <>
                   <FishingOverlay />
                   {fishing.phase === 'idle' &&
-                    (activeTab === 'explore' ? <ActiveQuestCard /> : <TabSheet />)}
+                    (activeTab === 'explore' ? (
+                      !exploreMinimized && <ActiveQuestCard />
+                    ) : (
+                      <TabSheet />
+                    ))}
                   <BottomDock />
                 </>
               )}

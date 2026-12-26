@@ -132,6 +132,8 @@ export interface GameStore extends PersistedGameState {
   // Ephemeral UI & 3D runtime state
   hydrated: boolean;
   activeTab: TabId;
+  exploreMinimized: boolean;
+  uiHidden: boolean;
   questCardCollapsed: boolean;
   cameraResetNonce: number;
   settingsOpen: boolean;
@@ -154,6 +156,9 @@ export interface GameStore extends PersistedGameState {
 
   // UI & Settings actions
   setActiveTab: (tab: TabId) => void;
+  setExploreMinimized: (minimized: boolean) => void;
+  setUiHidden: (hidden: boolean) => void;
+  toggleUiHidden: () => void;
   toggleQuestCardCollapsed: () => void;
   resetCamera: () => void;
   setSettingsOpen: (open: boolean) => void;
@@ -1255,6 +1260,8 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     hydrated: false,
     activeTab: 'explore',
+    exploreMinimized: false,
+    uiHidden: false,
     questCardCollapsed: initialUiPrefs.questCardCollapsed,
     cameraResetNonce: 0,
     settingsOpen: false,
@@ -1503,18 +1510,57 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     setActiveTab: (tab) =>
-      set({
-        activeTab: tab,
-        islandPickerOpen: false,
-        settingsOpen: false,
-        mailboxOpen: false,
-        gardenOpen: false,
-        cafeOpen: false,
-        photoMode: false,
-        outdoorDecorOpen: false,
-        mysteryModalOpen: false,
-        ...(tab !== 'explore' ? { chatOpen: false } : {}),
+      set((prev) => {
+        const retappedExplore = tab === 'explore' && prev.activeTab === 'explore';
+        const hadOverlayOpen =
+          prev.chatOpen || prev.outdoorDecorOpen || prev.decorateMode;
+        const nextExploreMinimized = retappedExplore
+          ? hadOverlayOpen
+            ? true
+            : !prev.exploreMinimized
+          : false;
+
+        return {
+          activeTab: tab,
+          exploreMinimized: nextExploreMinimized,
+          islandPickerOpen: false,
+          settingsOpen: false,
+          mailboxOpen: false,
+          gardenOpen: false,
+          cafeOpen: false,
+          photoMode: false,
+          outdoorDecorOpen: false,
+          mysteryModalOpen: false,
+          ...(retappedExplore || tab !== 'explore'
+            ? { chatOpen: false, decorateMode: false }
+            : {}),
+        };
       }),
+
+    setExploreMinimized: (minimized) => set({ exploreMinimized: minimized }),
+
+    setUiHidden: (hidden) =>
+      set({
+        uiHidden: hidden,
+        ...(hidden
+          ? {
+              islandPickerOpen: false,
+              settingsOpen: false,
+              mailboxOpen: false,
+              gardenOpen: false,
+              cafeOpen: false,
+              chatOpen: false,
+              decorateMode: false,
+              outdoorDecorOpen: false,
+              mysteryModalOpen: false,
+            }
+          : {}),
+      }),
+
+    toggleUiHidden: () => {
+      const next = !get().uiHidden;
+      get().setUiHidden(next);
+    },
 
     toggleQuestCardCollapsed: () => {
       const next = !get().questCardCollapsed;
