@@ -2203,12 +2203,13 @@ export const useGameStore = create<GameStore>((set, get) => {
         updatedAt: state.updatedAt,
       };
 
-      const nextSceneLocation: SceneLocation =
-        state.sceneLocation === 'mystery' ? 'island' : state.sceneLocation;
+      const nextSceneLocation: SceneLocation = 'island';
 
       set({
         activeIslandId: islandId,
         sceneLocation: nextSceneLocation,
+        decorateMode: false,
+        selectedCottageSlot: null,
         islandPickerOpen: false,
         outdoorDecorOpen: false,
         mysteryModalOpen: false,
@@ -2260,8 +2261,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const nextPearls = state.pearls - island.costPearls;
       const nextUnlocked = [...state.unlockedIslandIds, islandId];
 
-      const nextSceneLocation: SceneLocation =
-        state.sceneLocation === 'mystery' ? 'island' : state.sceneLocation;
+      const nextSceneLocation: SceneLocation = 'island';
 
       set({
         stars: nextStars,
@@ -2269,6 +2269,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         unlockedIslandIds: nextUnlocked,
         activeIslandId: islandId,
         sceneLocation: nextSceneLocation,
+        decorateMode: false,
+        selectedCottageSlot: null,
         outdoorDecorOpen: false,
         mysteryModalOpen: false,
         localSitSpot: null,

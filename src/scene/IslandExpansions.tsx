@@ -58,7 +58,7 @@ export function IslandExpansions({
   const cafeDeckUnlocked = worldState.unlockedIslets.includes('cafe-deck');
 
   return (
-    <group data-island-id={islandId}>
+    <group name={`island-expansions-${islandId}`}>
       {/* 1. Shared Flower Garden Bed at [-2.55, 0.02, 0.15] */}
       <SharedFlowerGarden
         plots={worldState.gardenPlots}
@@ -996,7 +996,7 @@ function HotSpringIslet({
   const soakRight = SIT_SPOTS['hotspring-right'].position;
 
   return (
-    <group data-islet-name={isletCfg?.name ?? 'Hot Spring Islet'}>
+    <group name={isletCfg?.name ?? 'Hot Spring Islet'}>
       {/* Soft Ocean Foam Ring around Islet */}
       <mesh
         ref={foamRef}
@@ -1386,7 +1386,7 @@ function CafeDeckIslet({
   };
 
   return (
-    <group data-islet-name={isletCfg?.name ?? 'Café & Stargazing Deck'}>
+    <group name={isletCfg?.name ?? 'Café & Stargazing Deck'}>
       {/* Soft Ocean Foam Ring */}
       <mesh
         ref={foamRef}

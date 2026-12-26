@@ -302,7 +302,7 @@ function NorthBlossomOverlook({
   const swingRight = SIT_SPOTS['waterfall-swing-right'].position;
 
   return (
-    <group data-islet-name={isletCfg?.name ?? 'North Blossom Waterfall'}>
+    <group name={isletCfg?.name ?? 'North Blossom Waterfall'}>
       {/* Soft Ocean Foam Ring around Overlook Cliff Base */}
       <mesh
         ref={foamRef}
@@ -878,7 +878,7 @@ function WestLighthouseCove({
   const bulbEmissive = isNight ? 1.55 : isSunset ? 1.15 : isDawn ? 0.85 : 0.55;
 
   return (
-    <group data-islet-name={isletCfg?.name ?? 'West Lighthouse Cove'}>
+    <group name={isletCfg?.name ?? 'West Lighthouse Cove'}>
       {/* Soft Ocean Foam Ring */}
       <mesh
         ref={foamRef}
