@@ -35,11 +35,18 @@ interface HeartParticle {
 const SPARKLE_COLORS = ['#FFD166', '#FF9BBF', '#9AD9FF', '#C7A9F5', '#95E3C2'];
 const HEART_COLORS = ['#FF7EA8', '#FFA3C5', '#FF6B9E', '#FFB8D0', '#FF93B8'];
 
-type IslandWalkZone = 'main' | 'hot-spring' | 'cafe-deck';
+type IslandWalkZone =
+  | 'main'
+  | 'hot-spring'
+  | 'cafe-deck'
+  | 'north-overlook'
+  | 'west-lighthouse';
 
 function getIslandWalkZone(x: number, z: number): IslandWalkZone {
   if (x > 6.55) return 'hot-spring';
   if (x < -6.15 && z > 1.3) return 'cafe-deck';
+  if (z < -5.85) return 'north-overlook';
+  if (x < -6.15 && z <= 1.3) return 'west-lighthouse';
   return 'main';
 }
 
@@ -58,15 +65,30 @@ function buildBridgeWaypoints(
     points.push([7.4, -0.55], [5.6, -0.55]);
   } else if (fromZone === 'cafe-deck') {
     points.push([-6.95, 3.25], [-5.2, 2.62]);
+  } else if (fromZone === 'north-overlook') {
+    points.push([0.65, -6.95], [0.55, -5.15]);
+  } else if (fromZone === 'west-lighthouse') {
+    points.push([-7.15, -0.45], [-5.25, -0.35]);
   }
 
   if (toZone === 'hot-spring') {
     points.push([5.6, -0.55], [7.4, -0.55]);
   } else if (toZone === 'cafe-deck') {
     points.push([-5.2, 2.62], [-6.95, 3.25]);
+  } else if (toZone === 'north-overlook') {
+    points.push([0.55, -5.15], [0.65, -6.95]);
+  } else if (toZone === 'west-lighthouse') {
+    points.push([-5.25, -0.35], [-7.15, -0.45]);
   }
 
   return points;
+}
+
+function getNorthOverlookGroundY(z: number, isHomeIsland: boolean): number {
+  if (!isHomeIsland || z >= -5.3) return 0;
+  const t = THREE.MathUtils.clamp((-5.3 - z) / (-5.3 - -6.75), 0, 1);
+  const smooth = t * t * (3 - 2 * t);
+  return smooth * 0.52;
 }
 
 export interface AvatarRigProps {
@@ -139,6 +161,10 @@ export function AvatarRig({
   const avatarTarget = useGameStore((s) => s.avatarTarget);
   const celebrateNonce = useGameStore((s) => s.celebrateNonce);
   const storeEquippedOutfit = useGameStore((s) => s.equippedOutfit);
+  const sceneLocation = useGameStore((s) => s.sceneLocation);
+
+  const sceneLocationRef = useRef(sceneLocation);
+  sceneLocationRef.current = sceneLocation;
 
   const avatarTargetRef = useRef<[number, number, number]>(avatarTarget);
   avatarTargetRef.current = avatarTarget;
@@ -156,18 +182,27 @@ export function AvatarRig({
   const seatBlendRef = useRef(activeSitSpot ? 1 : 0);
 
   const initialPos = useMemo<[number, number, number]>(() => {
+    const isHomeIsland = sceneLocation === 'island';
     if (effectiveMode === 'turntable') return [0, 0, 0];
     if (activeSitSpot) {
       return [activeSitSpot.position[0], activeSitSpot.position[1], activeSitSpot.position[2]];
     }
     if (effectiveMode === 'remote') {
       const target = remoteTarget ?? buddyPosition;
-      return [target[0], 0, target[2]];
+      return [target[0], getNorthOverlookGroundY(target[2], isHomeIsland), target[2]];
     }
     if (effectiveMode === 'static-buddy') {
-      return [buddyPosition[0], 0, buddyPosition[2]];
+      return [
+        buddyPosition[0],
+        getNorthOverlookGroundY(buddyPosition[2], isHomeIsland),
+        buddyPosition[2],
+      ];
     }
-    return [avatarTarget[0], 0, avatarTarget[2]];
+    return [
+      avatarTarget[0],
+      getNorthOverlookGroundY(avatarTarget[2], isHomeIsland),
+      avatarTarget[2],
+    ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -317,6 +352,7 @@ export function AvatarRig({
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
       currentYaw.current += yawDiff * Math.min(1, delta * 10);
     } else if (effectiveMode === 'local' || effectiveMode === 'remote') {
+      const isHomeIsland = sceneLocationRef.current === 'island';
       const target = effectiveMode === 'local' ? avatarTargetRef.current : remoteTargetRef.current;
       const targetX = target[0];
       const targetZ = target[2];
@@ -326,21 +362,26 @@ export function AvatarRig({
         Math.abs(targetZ - lastWalkGoalRef.current[1]) > 0.02
       ) {
         lastWalkGoalRef.current = [targetX, targetZ];
-        waypointsRef.current = buildBridgeWaypoints(
-          currentPos.current.x,
-          currentPos.current.z,
-          targetX,
-          targetZ
-        );
+        waypointsRef.current = isHomeIsland
+          ? buildBridgeWaypoints(
+              currentPos.current.x,
+              currentPos.current.z,
+              targetX,
+              targetZ
+            )
+          : [];
       }
 
       const finalDist = Math.hypot(targetX - currentPos.current.x, targetZ - currentPos.current.z);
-      currentPos.current.y += (0 - currentPos.current.y) * Math.min(1, delta * 10);
 
       if (effectiveMode === 'remote' && finalDist > 14) {
         // Snap across large scene jumps
         waypointsRef.current = [];
-        currentPos.current.set(targetX, 0, targetZ);
+        currentPos.current.set(
+          targetX,
+          getNorthOverlookGroundY(targetZ, isHomeIsland),
+          targetZ
+        );
       } else {
         while (waypointsRef.current.length > 0) {
           const [wx, wz] = waypointsRef.current[0];
@@ -370,12 +411,17 @@ export function AvatarRig({
           while (diff < -Math.PI) diff += Math.PI * 2;
           currentYaw.current += diff * Math.min(1, delta * 10);
         }
+
+        const desiredGroundY = getNorthOverlookGroundY(currentPos.current.z, isHomeIsland);
+        currentPos.current.y += (desiredGroundY - currentPos.current.y) * Math.min(1, delta * 12);
       }
     } else {
       // Static buddy: settle gently on buddyPosition and face toward the local avatar
+      const isHomeIsland = sceneLocationRef.current === 'island';
       const bp = buddyPositionRef.current;
       currentPos.current.x += (bp[0] - currentPos.current.x) * Math.min(1, delta * 6);
-      currentPos.current.y += (0 - currentPos.current.y) * Math.min(1, delta * 8);
+      const buddyGroundY = getNorthOverlookGroundY(currentPos.current.z, isHomeIsland);
+      currentPos.current.y += (buddyGroundY - currentPos.current.y) * Math.min(1, delta * 8);
       currentPos.current.z += (bp[2] - currentPos.current.z) * Math.min(1, delta * 6);
 
       const localTarget = avatarTargetRef.current;

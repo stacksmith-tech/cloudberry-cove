@@ -3,11 +3,13 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
 import { isMailboxMessageForRole, useGameStore } from '../store/useGameStore';
-import type { IslandPalette } from '../types/game';
+import type { IslandPalette, TimeOfDay } from '../types/game';
 import { playCozyChime } from '../utils/sound';
 import { ISLAND_HILLS, IslandLandmarks, getIslandSurfaceY } from './IslandLandmarks';
 import { IslandWildlife } from './IslandWildlife';
 import { IslandExpansions } from './IslandExpansions';
+import { IslandHomeExpansions } from './IslandHomeExpansions';
+import { resolveTimeOfDay } from './SkyWeather';
 
 interface TreePlacement {
   x: number;
@@ -78,19 +80,23 @@ const LAGOON_STAR_ORBS: { pos: [number, number, number]; color: string; phase: n
   { pos: [-3.6, 0.22, 7.6], color: '#FFE89E', phase: 5.5 },
 ];
 
-export function IslandWorld() {
+export function IslandWorld({ tod: todProp }: { tod?: TimeOfDay } = {}) {
   const activeIslandId = useGameStore((s) => s.activeIslandId);
   const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
   const walkMarker = useGameStore((s) => s.walkMarker);
   const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const enterCottage = useGameStore((s) => s.enterCottage);
   const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
+  const setMysteryModalOpen = useGameStore((s) => s.setMysteryModalOpen);
   const startFishing = useGameStore((s) => s.startFishing);
   const unlockedIslets = useGameStore((s) => s.worldState.unlockedIslets);
+  const timeOfDayMode = useGameStore((s) => s.timeOfDayMode);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const syncMode = useGameStore((s) => s.syncMode);
   const userRole = useGameStore((s) => s.userRole);
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
+
+  const tod: TimeOfDay = todProp ?? resolveTimeOfDay(timeOfDayMode);
 
   const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
 
@@ -167,6 +173,13 @@ export function IslandWorld() {
     startFishing();
   };
 
+  const handleVoyageBoatTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (isDragGesture(e)) return;
+    playCozyChime(soundEnabled);
+    setMysteryModalOpen(true);
+  };
+
   const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (isDragGesture(e)) return;
@@ -178,9 +191,14 @@ export function IslandWorld() {
       unlockedIslets.includes('hot-spring') && x > 4.95 && Math.abs(z + 0.55) < 0.85;
     const nearSwBridge =
       unlockedIslets.includes('cafe-deck') && x < -4.65 && z > 1.95 && z < 3.45;
+    const nearNorthTrail =
+      unlockedIslets.includes('north-overlook') && z < -4.9 && Math.abs(x - 0.55) < 0.95;
+    const nearWestBridge =
+      unlockedIslets.includes('west-lighthouse') && x < -4.9 && Math.abs(z + 0.38) < 0.85;
 
-    // Keep within expanded walkable island circle (allowing smooth step-on to unlocked bridges)
-    const maxRadius = nearEastBridge || nearSwBridge ? 6.2 : 5.45;
+    // Keep within expanded walkable island circle (allowing smooth step-on to unlocked bridges/trails)
+    const maxRadius =
+      nearEastBridge || nearSwBridge || nearNorthTrail || nearWestBridge ? 6.2 : 5.45;
     const distFromCenter = Math.hypot(x, z);
     if (distFromCenter > maxRadius) {
       x = (x / distFromCenter) * maxRadius;
@@ -342,6 +360,9 @@ export function IslandWorld() {
       {/* Phase 7 Interactive World Expansions (Garden Bed, Daily Foraging, Sit Spots, Fishing Bobber, Bridge Islets) */}
       <IslandExpansions islandId={activeIslandId} palette={palette} />
 
+      {/* Phase 9 Permanent Home Expansions (North Blossom Waterfall, West Lighthouse Cove) & Outdoor Decor */}
+      <IslandHomeExpansions palette={palette} tod={tod} />
+
       {/* Cute Wooden Pier on Expanded Front-Right Beach projecting cleanly into open water */}
       <group position={[2.85, -0.12, 5.55]} rotation={[0, 0.47, 0]}>
         {[0, 0.38, 0.76, 1.14, 1.52, 1.9, 2.28].map((zOff, i) => (
@@ -395,6 +416,14 @@ export function IslandWorld() {
           <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
         </mesh>
       </group>
+
+      {/* Moored Pastel Voyage Sailboat beside Pier Tip (tap to open Mystery Island Voyages!) */}
+      <VoyageSailboat
+        palette={palette}
+        tod={tod}
+        onPointerDown={handlePointerDown}
+        onBoardVoyage={handleVoyageBoatTap}
+      />
 
       {/* Tap-to-Walk Ground Ring Feedback */}
       {walkMarker && <WalkRipple x={walkMarker.x} z={walkMarker.z} nonce={walkMarker.nonce} />}
@@ -980,10 +1009,156 @@ function TinyFlower({
   );
 }
 
+function VoyageSailboat({
+  palette,
+  tod,
+  onPointerDown,
+  onBoardVoyage,
+}: {
+  palette: IslandPalette;
+  tod: TimeOfDay;
+  onPointerDown: (e: ThreeEvent<PointerEvent>) => void;
+  onBoardVoyage: (e: ThreeEvent<MouseEvent>) => void;
+}) {
+  const boatRef = useRef<THREE.Group>(null);
+  const pennantRef = useRef<THREE.Group>(null);
+  const foamRef = useRef<THREE.Mesh>(null);
+
+  const isEvening = tod === 'sunset' || tod === 'night';
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (boatRef.current) {
+      boatRef.current.position.y = -0.32 + Math.sin(t * 1.6 + 0.5) * 0.032;
+      boatRef.current.rotation.z = Math.sin(t * 1.3 + 0.9) * 0.065;
+      boatRef.current.rotation.x = Math.cos(t * 1.15) * 0.04;
+      boatRef.current.rotation.y = 0.48 + Math.sin(t * 0.6) * 0.05;
+    }
+    if (pennantRef.current) {
+      pennantRef.current.rotation.y = Math.sin(t * 4.8) * 0.26;
+    }
+    if (foamRef.current) {
+      const s = 1 + Math.sin(t * 1.85 + 0.4) * 0.045;
+      foamRef.current.scale.set(s * 0.72, s * 1.24, 1);
+    }
+  });
+
+  return (
+    <group>
+      {/* Gentle ocean ripple halo around moored sailboat */}
+      <mesh
+        ref={foamRef}
+        rotation={[-Math.PI / 2, 0, 0.48]}
+        position={[4.25, -0.401, 6.95]}
+        scale={[0.72, 1.24, 1]}
+      >
+        <ringGeometry args={[0.36, 0.47, 20]} />
+        <meshBasicMaterial color={palette.waterFoam} transparent opacity={0.68} depthWrite={false} />
+      </mesh>
+
+      <group
+        ref={boatRef}
+        position={[4.25, -0.32, 6.95]}
+        rotation={[0, 0.48, 0]}
+        onPointerDown={onPointerDown}
+        onClick={onBoardVoyage}
+      >
+        {/* Rounded cream lower hull */}
+        <mesh position={[0, 0.02, 0]} scale={[0.84, 0.56, 1.54]}>
+          <sphereGeometry args={[0.28, 14, 10, 0, Math.PI * 2, Math.PI * 0.42, Math.PI * 0.58]} />
+          <meshStandardMaterial color="#FFFBF4" roughness={0.32} />
+        </mesh>
+        {/* Sky-blue & berry-pink voyage hull band */}
+        <mesh position={[0, 0.045, 0]} scale={[0.86, 0.22, 1.55]}>
+          <cylinderGeometry args={[0.275, 0.25, 0.38, 14]} />
+          <meshStandardMaterial color="#8ACBF8" roughness={0.3} />
+        </mesh>
+        {/* Warm honey-wood deck & bench */}
+        <mesh position={[0, 0.09, 0]} scale={[0.8, 1, 1.46]}>
+          <cylinderGeometry args={[0.255, 0.255, 0.036, 14]} />
+          <meshStandardMaterial color="#E6BE96" roughness={0.42} />
+        </mesh>
+        <mesh position={[0, 0.125, -0.1]}>
+          <boxGeometry args={[0.32, 0.038, 0.12]} />
+          <meshStandardMaterial color="#D4A47C" roughness={0.44} />
+        </mesh>
+        {/* White gunwale trim */}
+        <mesh position={[0, 0.115, 0]} rotation={[Math.PI / 2, 0, 0]} scale={[0.84, 1.5, 1]}>
+          <torusGeometry args={[0.258, 0.025, 8, 16]} />
+          <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+        </mesh>
+
+        {/* Warm glowing bow voyage lantern */}
+        <mesh position={[0, 0.2, 0.36]}>
+          <sphereGeometry args={[0.048, 8, 8]} />
+          <meshStandardMaterial
+            color="#FFF4B8"
+            emissive="#FFD664"
+            emissiveIntensity={isEvening ? 1.35 : 0.65}
+            roughness={0.2}
+          />
+        </mesh>
+
+        {/* Wooden mast & boom */}
+        <mesh position={[0, 0.56, 0.03]}>
+          <cylinderGeometry args={[0.02, 0.026, 0.92, 8]} />
+          <meshStandardMaterial color="#C89872" roughness={0.44} />
+        </mesh>
+        <mesh position={[0, 0.27, -0.14]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.014, 0.014, 0.42, 6]} />
+          <meshStandardMaterial color="#C89872" roughness={0.44} />
+        </mesh>
+
+        {/* Striped cream & berry-pink main voyage sail */}
+        <mesh position={[0.012, 0.6, -0.11]} rotation={[0, 0.1, 0]} scale={[0.18, 1.0, 0.68]}>
+          <coneGeometry args={[0.34, 0.68, 4]} />
+          <meshStandardMaterial color="#FFFDF8" roughness={0.3} />
+        </mesh>
+        <mesh position={[0.018, 0.44, -0.11]} rotation={[0, 0.1, 0]} scale={[0.22, 0.22, 0.72]}>
+          <cylinderGeometry args={[0.26, 0.31, 0.4, 4]} />
+          <meshStandardMaterial color="#FF88B4" roughness={0.32} />
+        </mesh>
+
+        {/* Front pastel jib sail */}
+        <mesh position={[-0.01, 0.44, 0.2]} rotation={[0.16, -0.08, 0]} scale={[0.15, 0.82, 0.52]}>
+          <coneGeometry args={[0.22, 0.48, 4]} />
+          <meshStandardMaterial color="#FFE6A8" roughness={0.3} />
+        </mesh>
+
+        {/* Fluttering golden star pennant at masthead */}
+        <group ref={pennantRef} position={[0, 1.0, 0.03]}>
+          <mesh position={[0, 0, -0.09]} rotation={[-Math.PI / 2, 0, 0]} scale={[0.34, 1, 0.4]}>
+            <coneGeometry args={[0.082, 0.19, 4]} />
+            <meshStandardMaterial
+              color="#FFE27A"
+              emissive="#FFCE52"
+              emissiveIntensity={0.45}
+              roughness={0.26}
+            />
+          </mesh>
+        </group>
+
+        {/* Generous invisible mobile tap target */}
+        <mesh position={[0, 0.48, 0]}>
+          <boxGeometry args={[0.92, 1.24, 1.32]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
 function WalkRipple({ x, z, nonce }: { x: number; z: number; nonce: number }) {
   const ringRef = useRef<THREE.Mesh>(null);
   const ageRef = useRef(0);
   const lastNonce = useRef(nonce);
+
+  const rippleY = useMemo(() => {
+    if (z >= -5.3) return 0.03;
+    const t = THREE.MathUtils.clamp((-5.3 - z) / (-5.3 - -6.75), 0, 1);
+    const smooth = t * t * (3 - 2 * t);
+    return 0.03 + smooth * 0.52;
+  }, [z]);
 
   useFrame((_, rawDelta) => {
     if (nonce !== lastNonce.current) {
@@ -1009,7 +1184,7 @@ function WalkRipple({ x, z, nonce }: { x: number; z: number; nonce: number }) {
   });
 
   return (
-    <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[x, 0.03, z]}>
+    <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[x, rippleY, z]}>
       <ringGeometry args={[0.24, 0.34, 24]} />
       <meshBasicMaterial color="#FFFDF9" transparent opacity={0.85} depthWrite={false} />
     </mesh>

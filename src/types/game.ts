@@ -105,7 +105,7 @@ export type OutfitStyle =
 
 export type IslandId = 'cloudberry-cove' | 'starlight-lagoon' | 'matcha-meadow';
 
-export type SceneLocation = 'island' | 'cottage';
+export type SceneLocation = 'island' | 'cottage' | 'mystery';
 
 export type CottageSlotId =
   | 'rug'
@@ -371,7 +371,9 @@ export type SitSpotId =
   | 'cottage-bed'
   | 'cottage-tea'
   | 'hotspring-left'
-  | 'hotspring-right';
+  | 'hotspring-right'
+  | 'waterfall-swing-left'
+  | 'waterfall-swing-right';
 
 export type TimeOfDay = 'dawn' | 'day' | 'sunset' | 'night';
 
@@ -388,7 +390,43 @@ export interface GardenPlotState {
   lastWateredAt: number;
 }
 
-export type IsletId = 'hot-spring' | 'cafe-deck';
+export type IsletId = 'hot-spring' | 'cafe-deck' | 'north-overlook' | 'west-lighthouse';
+
+export type OutdoorSlotId =
+  | 'yard-arch'
+  | 'yard-lamp'
+  | 'yard-bench'
+  | 'yard-umbrella'
+  | 'yard-lantern'
+  | 'yard-chime';
+
+export interface OutdoorDecorItem {
+  id: string;
+  name: string;
+  emoji: string;
+  slot: OutdoorSlotId;
+  costStars: number;
+  costPearls: number;
+  accentColor: string;
+  description: string;
+}
+
+export type MysteryBiomeId =
+  | 'berry-atoll'
+  | 'starlight-reef'
+  | 'bamboo-mist'
+  | 'honey-pine'
+  | 'shell-sandbar';
+
+export interface MysteryIslandState {
+  seed: number;
+  biome: MysteryBiomeId;
+  chestOpened: boolean;
+  foragedIndices: number[];
+  voyagesDate: string;
+  freeVoyageUsed: boolean;
+  totalVoyages: number;
+}
 
 export type CoupleInteractionType = 'hug' | 'high-five' | 'share-tea';
 
@@ -418,6 +456,9 @@ export interface WorldExpansionState {
   weather: WeatherMode;
   fishCaughtCount: number;
   treatsCraftedCount: number;
+  unlockedOutdoorDecorIds: string[];
+  placedOutdoorDecor: Partial<Record<OutdoorSlotId, string>>;
+  mysteryIsland: MysteryIslandState;
 }
 
 export interface PersistedGameState {

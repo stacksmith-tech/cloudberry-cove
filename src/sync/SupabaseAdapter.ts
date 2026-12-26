@@ -127,7 +127,7 @@ const VALID_PRIORITIES = new Set<QuestPriority>(['low', 'normal', 'high']);
 const VALID_PACES = new Set<QuestPace>(['gentle', 'today', 'anytime']);
 const VALID_ROLES = new Set<RoomRole>(['player', 'partner']);
 const VALID_EMOTES = new Set<HangoutEmote>(['wave', 'heart', 'jump', 'chill']);
-const VALID_SCENE_LOCATIONS = new Set<SceneLocation>(['island', 'cottage']);
+const VALID_SCENE_LOCATIONS = new Set<SceneLocation>(['island', 'cottage', 'mystery']);
 const VALID_SIT_SPOTS = new Set<SitSpotId>(Object.keys(SIT_SPOTS) as SitSpotId[]);
 const VALID_COUPLE_INTERACTIONS = new Set<CoupleInteractionType>([
   'hug',

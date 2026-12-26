@@ -4,11 +4,13 @@ import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { ISLANDS } from '../data/catalog';
+import { MYSTERY_BIOMES } from '../data/mysteryIslandGen';
 import { useGameStore } from '../store/useGameStore';
-import type { SpeechBubbleState, TimeOfDay } from '../types/game';
+import type { IslandPalette, SpeechBubbleState, TimeOfDay } from '../types/game';
 import { AvatarRig } from './AvatarRig';
 import { CottageInterior } from './CottageInterior';
 import { IslandWorld } from './IslandWorld';
+import { MysteryIslandScene } from './MysteryIslandScene';
 import { getSkyColors, resolveTimeOfDay, SkyWeather } from './SkyWeather';
 
 const EMOTE_ONLY_TEXTS = new Set(['👋', '❤️', '✨', '☕', '🐻', '🐶']);
@@ -96,7 +98,10 @@ function IslandOrbitControls() {
 
   const hotSpringUnlocked = unlockedIslets.includes('hot-spring');
   const cafeUnlocked = unlockedIslets.includes('cafe-deck');
-  const maxDist = hotSpringUnlocked || cafeUnlocked ? 16.5 : 13.8;
+  const northUnlocked = unlockedIslets.includes('north-overlook');
+  const westUnlocked = unlockedIslets.includes('west-lighthouse');
+  const anyIsletUnlocked = hotSpringUnlocked || cafeUnlocked || northUnlocked || westUnlocked;
+  const maxDist = anyIsletUnlocked ? 17.2 : 13.8;
 
   useEffect(() => {
     camera.position.set(0.35, 6.7, 11.6);
@@ -111,9 +116,9 @@ function IslandOrbitControls() {
     const controls = controlsRef.current;
     if (!controls) return;
 
-    const minX = cafeUnlocked ? -8.4 : -4.4;
+    const minX = westUnlocked ? -9.4 : cafeUnlocked ? -8.4 : -4.4;
     const maxX = hotSpringUnlocked ? 8.6 : 4.4;
-    const minZ = -4.2;
+    const minZ = northUnlocked ? -8.6 : -4.2;
     const maxZ = cafeUnlocked ? 6.2 : 5.2;
 
     const prevX = controls.target.x;
@@ -238,6 +243,79 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
   );
 }
 
+function MysteryOrbitControls() {
+  const controlsRef = useRef<OrbitControlsImpl>(null);
+  const { camera } = useThree();
+  const cameraResetNonce = useGameStore((s) => s.cameraResetNonce);
+  const mysterySeed = useGameStore((s) => s.worldState.mysteryIsland.seed);
+  const maxDist = 15.5;
+
+  useEffect(() => {
+    camera.position.set(0.4, 6.9, 12.2);
+    const controls = controlsRef.current;
+    if (controls) {
+      controls.target.set(0, 0.45, 0.25);
+      controls.update();
+    }
+  }, [camera, cameraResetNonce, mysterySeed]);
+
+  useFrame(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+
+    const prevX = controls.target.x;
+    const prevY = controls.target.y;
+    const prevZ = controls.target.z;
+
+    controls.target.x = THREE.MathUtils.clamp(prevX, -6.5, 6.5);
+    controls.target.y = THREE.MathUtils.clamp(prevY, 0.3, 1.1);
+    controls.target.z = THREE.MathUtils.clamp(prevZ, -6.5, 6.5);
+
+    const dx = controls.target.x - prevX;
+    const dy = controls.target.y - prevY;
+    const dz = controls.target.z - prevZ;
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+    }
+
+    if (camera.position.y < 1.4) {
+      camera.position.y = 1.4;
+    }
+    const camOffsetX = camera.position.x - controls.target.x;
+    const camOffsetY = camera.position.y - controls.target.y;
+    const camOffsetZ = camera.position.z - controls.target.z;
+    const camDist = Math.hypot(camOffsetX, camOffsetY, camOffsetZ);
+    if (camDist > maxDist && camDist > 0.001) {
+      const scale = maxDist / camDist;
+      camera.position.set(
+        controls.target.x + camOffsetX * scale,
+        Math.max(1.4, controls.target.y + camOffsetY * scale),
+        controls.target.z + camOffsetZ * scale
+      );
+    }
+  });
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      makeDefault
+      target={[0, 0.45, 0.25]}
+      enableDamping
+      dampingFactor={0.075}
+      rotateSpeed={0.65}
+      panSpeed={0.52}
+      zoomSpeed={0.65}
+      minDistance={5.4}
+      maxDistance={maxDist}
+      minPolarAngle={Math.PI * 0.2}
+      maxPolarAngle={Math.PI * 0.43}
+      enablePan
+    />
+  );
+}
+
 export function IslandCanvas() {
   const activeIslandId = useGameStore((s) => s.activeIslandId);
   const partnerName = useGameStore((s) => s.partnerName);
@@ -281,12 +359,19 @@ export function IslandCanvas() {
   const tod: TimeOfDay =
     timeOfDayMode === 'auto' ? autoTod : resolveTimeOfDay(timeOfDayMode);
 
-  const sky = useMemo(
-    () => getSkyColors(island.palette, tod, worldState.weather),
-    [island.palette, tod, worldState.weather]
+  const isCottage = sceneLocation === 'cottage';
+  const isMystery = sceneLocation === 'mystery';
+
+  const activePalette = useMemo<IslandPalette>(
+    () => (isMystery ? MYSTERY_BIOMES[worldState.mysteryIsland.biome].palette : island.palette),
+    [isMystery, island.palette, worldState.mysteryIsland.biome]
   );
 
-  const isCottage = sceneLocation === 'cottage';
+  const sky = useMemo(
+    () => getSkyColors(activePalette, tod, worldState.weather),
+    [activePalette, tod, worldState.weather]
+  );
+
   const localRole = syncMode === 'supabase' ? userRole : localPersonaRole;
   const peerRole = localRole === 'partner' ? 'player' : 'partner';
 
@@ -297,9 +382,11 @@ export function IslandCanvas() {
   const peerNameTag = peerRole === 'partner' ? partnerName : 'Cloud-Pup';
 
   const showPeerOnIsland =
-    !isCottage && peerPresence.online && peerPresence.sceneLocation === 'island';
+    sceneLocation === 'island' && peerPresence.online && peerPresence.sceneLocation === 'island';
   const showPeerInCottage =
     isCottage && peerPresence.online && peerPresence.sceneLocation === 'cottage';
+  const showPeerOnMystery =
+    isMystery && peerPresence.online && peerPresence.sceneLocation === 'mystery';
 
   return (
     <div
@@ -378,6 +465,56 @@ export function IslandCanvas() {
 
             <CottageOrbitControls decorateMode={decorateMode} />
           </>
+        ) : isMystery ? (
+          <>
+            <fog attach="fog" args={[sky.fog, 24, 66]} />
+
+            {/* Dynamic real-time sky & weather lighting for Mystery Islands */}
+            <hemisphereLight args={[sky.hemiSky, sky.hemiGround, sky.hemiIntensity]} />
+            <directionalLight
+              position={[6, 10, 7]}
+              intensity={sky.sunIntensity}
+              color={sky.sunColor}
+            />
+            <directionalLight
+              position={[-6, 5, -6]}
+              intensity={tod === 'night' ? 0.34 : 0.48}
+              color={tod === 'night' ? '#8FA8E8' : '#D4ECFF'}
+            />
+
+            <SkyWeather palette={activePalette} tod={tod} weather={worldState.weather} />
+            <MysteryIslandScene />
+            <AvatarRig
+              key={`mystery-local-${localRole}-${worldState.mysteryIsland.seed}`}
+              species={localSpecies}
+              controlMode="local"
+              equippedOverride={localEquipped}
+              emote={localEmote}
+              emoteNonce={localEmoteNonce}
+              sitSpot={localSitSpot}
+              coupleInteraction={localCoupleInteraction}
+              coupleNonce={localCoupleNonce}
+              overlayRef={localOverlayRef}
+            />
+            {showPeerOnMystery && (
+              <AvatarRig
+                key={`mystery-peer-${peerRole}`}
+                species={peerSpecies}
+                controlMode="remote"
+                remoteTarget={peerPresence.position}
+                buddyPosition={[0.95, 0, 1.85]}
+                equippedOverride={peerEquipped}
+                emote={peerPresence.emote}
+                emoteNonce={peerPresence.emoteNonce}
+                sitSpot={peerPresence.sitSpot}
+                coupleInteraction={peerPresence.coupleInteraction}
+                coupleNonce={peerPresence.coupleNonce}
+                overlayRef={peerOverlayRef}
+              />
+            )}
+
+            <MysteryOrbitControls />
+          </>
         ) : (
           <>
             <fog attach="fog" args={[sky.fog, 24, 66]} />
@@ -395,7 +532,7 @@ export function IslandCanvas() {
               color={tod === 'night' ? '#8FA8E8' : '#D4ECFF'}
             />
 
-            <SkyWeather palette={island.palette} tod={tod} weather={worldState.weather} />
+            <SkyWeather palette={activePalette} tod={tod} weather={worldState.weather} />
             <IslandWorld />
             <AvatarRig
               key={`island-local-${localRole}`}
@@ -440,7 +577,7 @@ export function IslandCanvas() {
           anchorRef={localOverlayRef}
           speechBubble={speechBubbles[localRole]}
         />
-        {(showPeerOnIsland || showPeerInCottage) && (
+        {(showPeerOnIsland || showPeerInCottage || showPeerOnMystery) && (
           <AvatarBubbleOverlay
             anchorRef={peerOverlayRef}
             speechBubble={speechBubbles[peerRole]}
