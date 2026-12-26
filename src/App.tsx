@@ -22,7 +22,7 @@ import { TopHud } from './components/TopHud';
 import { MYSTERY_BIOMES } from './data/mysteryIslandGen';
 import { SIT_SPOTS } from './data/worldCatalog';
 import { IslandCanvas } from './scene/IslandCanvas';
-import { getViewModeFromUrl, isMailboxMessageForRole, useGameStore } from './store/useGameStore';
+import { getViewModeFromUrl, useGameStore } from './store/useGameStore';
 import type { CoupleInteractionType } from './types/game';
 import { playCozyChime } from './utils/sound';
 
@@ -35,7 +35,6 @@ const COUPLE_ACTIONS: { id: CoupleInteractionType; emoji: string; label: string 
 export function App() {
   const hydrate = useGameStore((s) => s.hydrate);
   const authStatus = useGameStore((s) => s.authStatus);
-  const syncMode = useGameStore((s) => s.syncMode);
   const viewMode = useGameStore((s) => s.viewMode);
   const userRole = useGameStore((s) => s.userRole);
   const localPersonaRole = useGameStore((s) => s.localPersonaRole);
@@ -46,7 +45,6 @@ export function App() {
   const worldState = useGameStore((s) => s.worldState);
   const decorateMode = useGameStore((s) => s.decorateMode);
   const outdoorDecorOpen = useGameStore((s) => s.outdoorDecorOpen);
-  const mailboxMessages = useGameStore((s) => s.mailboxMessages);
   const chatOpen = useGameStore((s) => s.chatOpen);
   const unreadChatCount = useGameStore((s) => s.unreadChatCount);
   const photoMode = useGameStore((s) => s.photoMode);
@@ -56,19 +54,12 @@ export function App() {
   const avatarTarget = useGameStore((s) => s.avatarTarget);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
   const setViewMode = useGameStore((s) => s.setViewMode);
-  const enterCottage = useGameStore((s) => s.enterCottage);
-  const exitCottage = useGameStore((s) => s.exitCottage);
   const setDecorateMode = useGameStore((s) => s.setDecorateMode);
   const setOutdoorDecorOpen = useGameStore((s) => s.setOutdoorDecorOpen);
-  const setMysteryModalOpen = useGameStore((s) => s.setMysteryModalOpen);
   const returnHomeFromMystery = useGameStore((s) => s.returnHomeFromMystery);
   const toggleLamp = useGameStore((s) => s.toggleLamp);
-  const setMailboxOpen = useGameStore((s) => s.setMailboxOpen);
   const setChatOpen = useGameStore((s) => s.setChatOpen);
   const standUp = useGameStore((s) => s.standUp);
-  const startFishing = useGameStore((s) => s.startFishing);
-  const setGardenOpen = useGameStore((s) => s.setGardenOpen);
-  const setCafeOpen = useGameStore((s) => s.setCafeOpen);
   const setPhotoMode = useGameStore((s) => s.setPhotoMode);
   const triggerCoupleInteraction = useGameStore((s) => s.triggerCoupleInteraction);
 
@@ -178,11 +169,6 @@ export function App() {
       partnerMode ||
       visitedPartnerView);
 
-  const activeRole = syncMode === 'supabase' ? userRole : localPersonaRole;
-  const unreadMailCount = mailboxMessages.filter(
-    (m) => !m.claimed && isMailboxMessageForRole(m, activeRole)
-  ).length;
-
   const showCoupleBar =
     !photoMode &&
     peerPresence.online &&
@@ -212,23 +198,6 @@ export function App() {
       setChatOpen(false);
     }
     setDecorateMode(!decorateMode);
-  };
-
-  const handleToggleOutdoorDecor = () => {
-    if (!outdoorDecorOpen && chatOpen) {
-      setChatOpen(false);
-    }
-    setOutdoorDecorOpen(!outdoorDecorOpen);
-  };
-
-  const handleStartFishing = () => {
-    if (chatOpen) {
-      setChatOpen(false);
-    }
-    if (outdoorDecorOpen) {
-      setOutdoorDecorOpen(false);
-    }
-    startFishing();
   };
 
   const handleCoupleAction = (kind: CoupleInteractionType) => {
@@ -300,7 +269,7 @@ export function App() {
                 </button>
               )}
 
-            {/* Island Quick-Action Pill Row */}
+            {/* Minimal Island Quick-Action Row: Chat & Photo (explore & tap the 3D world for everything else!) */}
             {sceneLocation === 'island' &&
               activeTab === 'explore' &&
               fishing.phase === 'idle' && (
@@ -319,58 +288,9 @@ export function App() {
 
                   <button
                     type="button"
-                    onClick={enterCottage}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">🏠</span>
-                    <span>Cottage</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleOutdoorDecor}
-                    aria-pressed={outdoorDecorOpen}
-                    className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
-                      outdoorDecorOpen
-                        ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
-                        : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
-                    }`}
-                  >
-                    <span aria-hidden="true">🌳</span>
-                    <span>Yard</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMysteryModalOpen(true)}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">⛵</span>
-                    <span>Boat</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMailboxOpen(true)}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">💌</span>
-                    <span>Mailbox</span>
-                    {unreadMailCount > 0 && (
-                      <span
-                        aria-label={`${unreadMailCount} unread`}
-                        className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D65A8A] px-1 text-[9.5px] leading-none font-extrabold text-white shadow-2xs"
-                      >
-                        {unreadMailCount}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={handleToggleChat}
                     aria-pressed={chatOpen}
-                    className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                    className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-3 py-1 text-[11px] font-bold transition active:scale-95 ${
                       chatOpen
                         ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
                         : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
@@ -390,35 +310,8 @@ export function App() {
 
                   <button
                     type="button"
-                    onClick={handleStartFishing}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">🎣</span>
-                    <span>Fish</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setGardenOpen(true)}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">🌱</span>
-                    <span>Garden</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCafeOpen(true)}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                  >
-                    <span aria-hidden="true">☕</span>
-                    <span>Bridges</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => setPhotoMode(true)}
-                    className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                    className="cozy-pill font-display inline-flex items-center gap-1 px-3 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
                   >
                     <span aria-hidden="true">📸</span>
                     <span>Photo</span>
@@ -426,7 +319,7 @@ export function App() {
                 </div>
               )}
 
-            {/* Mystery Island Quick-Action Pill Row & Biome Badge */}
+            {/* Minimal Mystery Island Action Row: Biome Badge, Sail Home, Chat & Photo */}
             {sceneLocation === 'mystery' &&
               activeTab === 'explore' &&
               fishing.phase === 'idle' && (
@@ -444,34 +337,16 @@ export function App() {
                     <button
                       type="button"
                       onClick={returnHomeFromMystery}
-                      className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
+                      className="cozy-pill font-display inline-flex items-center gap-1 px-3 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
                     >
                       <span>← Sail Home</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => setMysteryModalOpen(true)}
-                      className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#B84573] transition hover:bg-[#FFF5F8] active:scale-95"
-                    >
-                      <span aria-hidden="true">⛵</span>
-                      <span>New Island</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleStartFishing}
-                      className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                    >
-                      <span aria-hidden="true">🎣</span>
-                      <span>Fish</span>
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={handleToggleChat}
                       aria-pressed={chatOpen}
-                      className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                      className={`font-display inline-flex items-center gap-1 rounded-full border-2 px-3 py-1 text-[11px] font-bold transition active:scale-95 ${
                         chatOpen
                           ? 'border-white/90 bg-[#D65A8A] text-white shadow-[0_6px_16px_rgba(214,90,138,0.34)]'
                           : 'cozy-pill text-[#4A3846] hover:bg-[#FFF5F8]'
@@ -501,7 +376,7 @@ export function App() {
                 </div>
               )}
 
-            {/* Cottage Action Row (Stand Up, Outside, Decorate Toggle, Lamp Toggle, Chat) */}
+            {/* Cottage Action Row (Stand Up, Decorate Toggle, Lamp Toggle, Chat — tap the arched door to go outside!) */}
             {sceneLocation === 'cottage' && (
               <div className="pointer-events-auto flex max-w-[366px] flex-wrap items-center justify-center gap-1.5">
                 {localSitSpot && (
@@ -515,14 +390,6 @@ export function App() {
                     <span>Stand Up</span>
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  onClick={exitCottage}
-                  className="cozy-pill font-display inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#4A3846] transition hover:bg-[#FFF5F8] active:scale-95"
-                >
-                  <span>← Outside</span>
-                </button>
 
                 <button
                   type="button"

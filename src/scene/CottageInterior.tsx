@@ -39,6 +39,21 @@ export function CottageInterior() {
   const toggleLamp = useGameStore((s) => s.toggleLamp);
   const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
   const sitAtSpot = useGameStore((s) => s.sitAtSpot);
+  const exitCottage = useGameStore((s) => s.exitCottage);
+
+  const exitTimerRef = useRef<number | null>(null);
+  const doorGlowRef = useRef<THREE.Mesh>(null);
+
+  const cancelPendingExit = () => {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => cancelPendingExit();
+  }, []);
 
   const [todTick, setTodTick] = useState(0);
   useEffect(() => {
@@ -79,6 +94,10 @@ export function CottageInterior() {
     if (windowCloudRef.current) {
       windowCloudRef.current.position.x = Math.sin(t * 0.35) * 0.18;
     }
+    if (doorGlowRef.current) {
+      const pulse = 0.24 + Math.sin(t * 2.6) * 0.1;
+      (doorGlowRef.current.material as THREE.MeshBasicMaterial).opacity = pulse;
+    }
   });
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -98,9 +117,36 @@ export function CottageInterior() {
     e.stopPropagation();
     if (isDragGesture(e)) return;
 
+    cancelPendingExit();
     const x = THREE.MathUtils.clamp(e.point.x, -2.05, 2.05);
     const z = THREE.MathUtils.clamp(e.point.z, -1.55, 1.95);
     setAvatarTarget([x, 0, z]);
+  };
+
+  const handleExitDoorTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (isDragGesture(e)) return;
+    if (decorateMode) return;
+
+    cancelPendingExit();
+    playCozyChime(soundEnabled);
+
+    const doorMatTarget: [number, number, number] = [-1.82, 0, 0.78];
+    const currentTarget = useGameStore.getState().avatarTarget;
+    const dist = Math.hypot(
+      currentTarget[0] - doorMatTarget[0],
+      currentTarget[2] - doorMatTarget[2]
+    );
+    setAvatarTarget(doorMatTarget);
+
+    // Let the avatar visibly walk over to the front door mat before stepping outside!
+    const walkMs = Math.min(1150, Math.max(360, Math.round((dist / 2.75) * 1000) + 120));
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      if (useGameStore.getState().sceneLocation === 'cottage') {
+        exitCottage();
+      }
+    }, walkMs);
   };
 
   const handleSlotTap = (slotId: CottageSlotId, hasItem: boolean, e: ThreeEvent<MouseEvent>) => {
@@ -333,8 +379,8 @@ export function CottageInterior() {
           <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
         </mesh>
 
-        {/* Cozy Framed Pastel Cloudberry Painting on Left Wall */}
-        <group position={[0.115, 1.72, -0.35]} rotation={[0, Math.PI / 2, 0]}>
+        {/* Cozy Framed Pastel Cloudberry Painting on Left Wall above the Bed */}
+        <group position={[0.115, 1.72, -1.22]} rotation={[0, Math.PI / 2, 0]}>
           <mesh>
             <boxGeometry args={[0.92, 0.72, 0.045]} />
             <meshStandardMaterial color="#E6C29F" roughness={0.36} />
@@ -368,31 +414,91 @@ export function CottageInterior() {
             />
           </mesh>
         ))}
+        {/* Tappable Arched Cottage Front Door on Left Wall (walk over to step outside!) */}
+        <group
+          position={[0.105, 0, 0.78]}
+          rotation={[0, Math.PI / 2, 0]}
+          onPointerDown={handlePointerDown}
+          onClick={handleExitDoorTap}
+        >
+          {/* Outer cream arched door frame */}
+          <mesh position={[0, 0.54, 0]}>
+            <boxGeometry args={[0.92, 1.08, 0.065]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+          </mesh>
+          <mesh position={[0, 1.08, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.46, 0.46, 0.065, 20, 1, false, Math.PI / 2, Math.PI]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+          </mesh>
+
+          {/* Pastel door leaf matching active island's cottage door */}
+          <mesh position={[0, 0.53, 0.025]}>
+            <boxGeometry args={[0.76, 1.04, 0.045]} />
+            <meshStandardMaterial color={island.palette.door} roughness={0.3} />
+          </mesh>
+          <mesh position={[0, 1.05, 0.025]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.38, 0.38, 0.045, 20, 1, false, Math.PI / 2, Math.PI]} />
+            <meshStandardMaterial color={island.palette.door} roughness={0.3} />
+          </mesh>
+
+          {/* Tiny round glass window showing outside sky */}
+          <mesh position={[0, 1.04, 0.052]}>
+            <circleGeometry args={[0.16, 16]} />
+            <meshBasicMaterial color={windowSky.skyTop} />
+          </mesh>
+          <mesh position={[0, 1.04, 0.056]}>
+            <ringGeometry args={[0.15, 0.19, 18]} />
+            <meshStandardMaterial color="#FFFDF9" roughness={0.3} />
+          </mesh>
+
+          {/* Lower decorative wooden panel + golden doorknob */}
+          <mesh position={[0, 0.36, 0.052]}>
+            <boxGeometry args={[0.52, 0.44, 0.014]} />
+            <meshStandardMaterial color="#FFFDF9" transparent opacity={0.35} roughness={0.35} />
+          </mesh>
+          <mesh position={[0.26, 0.66, 0.078]}>
+            <sphereGeometry args={[0.048, 12, 12]} />
+            <meshStandardMaterial color="#FFD166" roughness={0.22} metalness={0.2} />
+          </mesh>
+
+          {/* Cute pastel berry wreath hanging on the door */}
+          <mesh position={[0, 0.78, 0.064]}>
+            <torusGeometry args={[0.11, 0.028, 8, 16]} />
+            <meshStandardMaterial color="#9FD9B1" roughness={0.36} />
+          </mesh>
+          <mesh position={[0, 0.88, 0.082]}>
+            <sphereGeometry args={[0.032, 8, 8]} />
+            <meshStandardMaterial color="#D65A8A" roughness={0.3} />
+          </mesh>
+
+          {/* Generous invisible tap target for effortless mobile taps */}
+          <mesh position={[0, 0.76, 0.14]}>
+            <boxGeometry args={[1.05, 1.65, 0.36]} />
+            <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+          </mesh>
+        </group>
       </group>
 
-      {/* Subtle Wooden Welcome Mat & Door Threshold Hint on Front-Right Edge */}
-      <group position={[1.55, 0.012, 2.28]}>
-        {/* Wooden threshold sill strip */}
-        <mesh position={[0, 0.015, 0.28]}>
-          <boxGeometry args={[1.18, 0.038, 0.14]} />
-          <meshStandardMaterial color="#DFB895" roughness={0.4} />
-        </mesh>
-        {/* Cozy woven pastel welcome mat */}
-        <mesh position={[0, 0.008, -0.06]}>
-          <boxGeometry args={[0.92, 0.02, 0.52]} />
+      {/* Cozy Woven Welcome Mat right in front of the Cottage Exit Door (also tappable!) */}
+      <group
+        position={[-2.08, 0.012, 0.78]}
+        rotation={[0, Math.PI / 2, 0]}
+        onPointerDown={handlePointerDown}
+        onClick={handleExitDoorTap}
+      >
+        <mesh position={[0, 0.008, 0]}>
+          <boxGeometry args={[0.88, 0.02, 0.56]} />
           <meshStandardMaterial color="#F7C2D5" roughness={0.44} />
         </mesh>
-        <mesh position={[0, 0.014, -0.06]}>
-          <boxGeometry args={[0.78, 0.018, 0.38]} />
+        <mesh position={[0, 0.014, 0]}>
+          <boxGeometry args={[0.74, 0.018, 0.42]} />
           <meshStandardMaterial color="#FFF7F2" roughness={0.44} />
         </mesh>
-        {/* Cute mini doorway side trim posts (low cutaway hint) */}
-        {[-0.56, 0.56].map((x, idx) => (
-          <mesh key={idx} position={[x, 0.18, 0.28]}>
-            <boxGeometry args={[0.09, 0.34, 0.12]} />
-            <meshStandardMaterial color="#FFFDF9" roughness={0.34} />
-          </mesh>
-        ))}
+        {/* Subtle pulsing pastel doorway floor glow */}
+        <mesh ref={doorGlowRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0]}>
+          <ringGeometry args={[0.26, 0.34, 24]} />
+          <meshBasicMaterial color="#D65A8A" transparent opacity={0.26} depthWrite={false} />
+        </mesh>
       </group>
 
       {/* ─────────────────── 8 SNAP-GRID FURNITURE SLOTS ─────────────────── */}

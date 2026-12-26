@@ -46,7 +46,7 @@ export const COTTAGE_SLOTS: CottageSlotConfig[] = [
     id: 'plant-left',
     label: 'Left Plant',
     accepts: 'plant',
-    position: [-1.88, 0, 0.95],
+    position: [-1.92, 0, 1.78],
     radius: 0.45,
   },
   {

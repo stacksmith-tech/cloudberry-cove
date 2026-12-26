@@ -149,7 +149,7 @@ export function IslandWorld({ tod: todProp }: { tod?: TimeOfDay } = {}) {
       e.clientX - pointerDownPos.current.x,
       e.clientY - pointerDownPos.current.y
     );
-    return moved > 10; // Was an orbit/pan gesture, not a tap
+    return moved > 14; // Was an orbit/pan gesture, not a tap
   };
 
   const handleEnterCottageTap = (e: ThreeEvent<MouseEvent>) => {
@@ -177,6 +177,7 @@ export function IslandWorld({ tod: todProp }: { tod?: TimeOfDay } = {}) {
     e.stopPropagation();
     if (isDragGesture(e)) return;
     playCozyChime(soundEnabled);
+    setAvatarTarget([2.85, 0, 5.45]);
     setMysteryModalOpen(true);
   };
 

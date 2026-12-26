@@ -47,6 +47,14 @@ export function IslandHomeExpansions({
   const outdoorDecorOpen = useGameStore((s) => s.outdoorDecorOpen);
   const selectedOutdoorSlot = useGameStore((s) => s.selectedOutdoorSlot);
   const setSelectedOutdoorSlot = useGameStore((s) => s.setSelectedOutdoorSlot);
+  const setOutdoorDecorOpen = useGameStore((s) => s.setOutdoorDecorOpen);
+
+  const handleOpenYardSlot = (slot: OutdoorSlotId | null) => {
+    setSelectedOutdoorSlot(slot);
+    if (slot) {
+      setOutdoorDecorOpen(true);
+    }
+  };
   const unlockIslet = useGameStore((s) => s.unlockIslet);
   const sitAtSpot = useGameStore((s) => s.sitAtSpot);
   const setAvatarTarget = useGameStore((s) => s.setAvatarTarget);
@@ -87,7 +95,7 @@ export function IslandHomeExpansions({
         selectedOutdoorSlot={selectedOutdoorSlot}
         tod={tod}
         soundEnabled={soundEnabled}
-        onSelectSlot={setSelectedOutdoorSlot}
+        onSelectSlot={handleOpenYardSlot}
       />
     </group>
   );
@@ -1312,6 +1320,8 @@ function OutdoorDecorRenderer({
             key={`placed-${slot.id}`}
             position={[slot.position[0], groundY, slot.position[2]]}
             rotation={[0, slot.rotationY, 0]}
+            onPointerDown={drag.onPointerDown}
+            onClick={(e) => handleRingTap(slot.id, e)}
           >
             <OutdoorDecorMesh
               slotId={slot.id}

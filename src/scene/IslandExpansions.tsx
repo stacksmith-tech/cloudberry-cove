@@ -1375,6 +1375,7 @@ function CafeDeckIslet({
     e.stopPropagation();
     if (drag.isDrag(e)) return;
     playCozyChime(soundEnabled);
+    onWalkTo([-7.92, 0, 3.68]);
     onOpenCafe();
   };
 

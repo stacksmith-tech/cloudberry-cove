@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { OUTFIT_CATALOG } from '../data/catalog';
 import { SIT_SPOTS } from '../data/worldCatalog';
 import { useGameStore } from '../store/useGameStore';
+import { localAvatarLive } from './avatarLivePos';
 import type {
   AvatarSpecies,
   CoupleInteractionType,
@@ -91,6 +92,16 @@ function getNorthOverlookGroundY(z: number, isHomeIsland: boolean): number {
   return smooth * 0.52;
 }
 
+function getWalkGroundY(x: number, z: number, isHomeIsland: boolean): number {
+  if (!isHomeIsland) return 0;
+  if (z < -5.3) return getNorthOverlookGroundY(z, true);
+  if (x > 2.2 && z > 5.05) {
+    const t = THREE.MathUtils.clamp((z - 5.05) / 0.85, 0, 1);
+    return t * -0.06;
+  }
+  return 0;
+}
+
 export interface AvatarRigProps {
   /** Character species: signature Cloud-Pup or adorable chibi Boy Bear */
   species?: AvatarSpecies;
@@ -154,6 +165,9 @@ export function AvatarRig({
   const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
   const tailRef = useRef<THREE.Mesh>(null);
+  const shadowRef = useRef<THREE.Mesh>(null);
+  const snackGroupRef = useRef<THREE.Group>(null);
+  const fishingRodRef = useRef<THREE.Group>(null);
   const sparkleGroupRef = useRef<THREE.Group>(null);
   const heartGroupRef = useRef<THREE.Group>(null);
   const projVecRef = useRef(new THREE.Vector3());
@@ -162,9 +176,13 @@ export function AvatarRig({
   const celebrateNonce = useGameStore((s) => s.celebrateNonce);
   const storeEquippedOutfit = useGameStore((s) => s.equippedOutfit);
   const sceneLocation = useGameStore((s) => s.sceneLocation);
+  const fishingPhase = useGameStore((s) => s.fishing.phase);
 
   const sceneLocationRef = useRef(sceneLocation);
   sceneLocationRef.current = sceneLocation;
+
+  const fishingPhaseRef = useRef(fishingPhase);
+  fishingPhaseRef.current = fishingPhase;
 
   const avatarTargetRef = useRef<[number, number, number]>(avatarTarget);
   avatarTargetRef.current = avatarTarget;
@@ -329,30 +347,91 @@ export function AvatarRig({
     if (!root || !bounce) return;
 
     let isWalking = false;
+    let isSeated = false;
+    let isFishingAtPier = false;
     const spot = sitSpotRef.current;
-    const isSeated = Boolean(spot && effectiveMode !== 'turntable');
+    const isHomeIsland = sceneLocationRef.current === 'island';
 
     if (effectiveMode === 'turntable') {
       currentPos.current.set(0, 0, 0);
       currentYaw.current = 0;
-    } else if (spot) {
+    } else if (spot && (effectiveMode === 'local' || effectiveMode === 'remote')) {
       const [sx, sy, sz] = spot.position;
-      const dist = Math.hypot(sx - currentPos.current.x, sz - currentPos.current.z);
-      if (dist > 5.2) {
-        currentPos.current.set(sx, sy, sz);
-      } else {
-        const lerpRate = Math.min(1, delta * 9);
-        currentPos.current.x += (sx - currentPos.current.x) * lerpRate;
-        currentPos.current.y += (sy - currentPos.current.y) * lerpRate;
-        currentPos.current.z += (sz - currentPos.current.z) * lerpRate;
+
+      if (
+        Math.abs(sx - lastWalkGoalRef.current[0]) > 0.02 ||
+        Math.abs(sz - lastWalkGoalRef.current[1]) > 0.02
+      ) {
+        lastWalkGoalRef.current = [sx, sz];
+        waypointsRef.current = isHomeIsland
+          ? buildBridgeWaypoints(currentPos.current.x, currentPos.current.z, sx, sz)
+          : [];
       }
 
-      let yawDiff = spot.yaw - currentYaw.current;
-      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      currentYaw.current += yawDiff * Math.min(1, delta * 10);
+      const distToSeat = Math.hypot(sx - currentPos.current.x, sz - currentPos.current.z);
+
+      if (effectiveMode === 'remote' && distToSeat > 16) {
+        waypointsRef.current = [];
+        currentPos.current.set(sx, sy, sz);
+        isSeated = true;
+      } else {
+        while (waypointsRef.current.length > 0) {
+          const [wx, wz] = waypointsRef.current[0];
+          if (Math.hypot(wx - currentPos.current.x, wz - currentPos.current.z) <= 0.18) {
+            waypointsRef.current.shift();
+          } else {
+            break;
+          }
+        }
+
+        if (waypointsRef.current.length > 0 || distToSeat > 0.16) {
+          // Walk smoothly to the sit/soak/nap spot instead of teleporting!
+          const [stepTargetX, stepTargetZ] =
+            waypointsRef.current.length > 0 ? waypointsRef.current[0] : [sx, sz];
+          const dx = stepTargetX - currentPos.current.x;
+          const dz = stepTargetZ - currentPos.current.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist > 0.04) {
+            isWalking = true;
+            const speed = 2.85;
+            const step = Math.min(dist, speed * delta);
+            currentPos.current.x += (dx / dist) * step;
+            currentPos.current.z += (dz / dist) * step;
+
+            const desiredYaw = Math.atan2(dx, dz);
+            let diff = desiredYaw - currentYaw.current;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            currentYaw.current += diff * Math.min(1, delta * 10);
+          }
+
+          const desiredGroundY = getWalkGroundY(
+            currentPos.current.x,
+            currentPos.current.z,
+            isHomeIsland
+          );
+          currentPos.current.y += (desiredGroundY - currentPos.current.y) * Math.min(1, delta * 12);
+        } else {
+          // Arrived at seat — gently settle into exact seat coordinates and face spot.yaw
+          isSeated = true;
+          const lerpRate = Math.min(1, delta * 10);
+          currentPos.current.x += (sx - currentPos.current.x) * lerpRate;
+          currentPos.current.y += (sy - currentPos.current.y) * lerpRate;
+          currentPos.current.z += (sz - currentPos.current.z) * lerpRate;
+
+          let yawDiff = spot.yaw - currentYaw.current;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          currentYaw.current += yawDiff * Math.min(1, delta * 10);
+        }
+      }
+    } else if (spot) {
+      const [sx, sy, sz] = spot.position;
+      currentPos.current.set(sx, sy, sz);
+      currentYaw.current = spot.yaw;
+      isSeated = true;
     } else if (effectiveMode === 'local' || effectiveMode === 'remote') {
-      const isHomeIsland = sceneLocationRef.current === 'island';
       const target = effectiveMode === 'local' ? avatarTargetRef.current : remoteTargetRef.current;
       const targetX = target[0];
       const targetZ = target[2];
@@ -374,12 +453,12 @@ export function AvatarRig({
 
       const finalDist = Math.hypot(targetX - currentPos.current.x, targetZ - currentPos.current.z);
 
-      if (effectiveMode === 'remote' && finalDist > 14) {
+      if (effectiveMode === 'remote' && finalDist > 16) {
         // Snap across large scene jumps
         waypointsRef.current = [];
         currentPos.current.set(
           targetX,
-          getNorthOverlookGroundY(targetZ, isHomeIsland),
+          getWalkGroundY(targetX, targetZ, isHomeIsland),
           targetZ
         );
       } else {
@@ -400,7 +479,7 @@ export function AvatarRig({
 
         if (dist > 0.06) {
           isWalking = true;
-          const speed = 2.65;
+          const speed = 2.75;
           const step = Math.min(dist, speed * delta);
           currentPos.current.x += (dx / dist) * step;
           currentPos.current.z += (dz / dist) * step;
@@ -410,9 +489,25 @@ export function AvatarRig({
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
           currentYaw.current += diff * Math.min(1, delta * 10);
+        } else if (
+          effectiveMode === 'local' &&
+          fishingPhaseRef.current !== 'idle' &&
+          waypointsRef.current.length === 0
+        ) {
+          // Arrived at the pier tip — turn toward the water and hold the fishing rod!
+          isFishingAtPier = true;
+          const fishingYaw = sceneLocationRef.current === 'mystery' ? 0 : 0.47;
+          let yawDiff = fishingYaw - currentYaw.current;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          currentYaw.current += yawDiff * Math.min(1, delta * 10);
         }
 
-        const desiredGroundY = getNorthOverlookGroundY(currentPos.current.z, isHomeIsland);
+        const desiredGroundY = getWalkGroundY(
+          currentPos.current.x,
+          currentPos.current.z,
+          isHomeIsland
+        );
         currentPos.current.y += (desiredGroundY - currentPos.current.y) * Math.min(1, delta * 12);
       }
     } else {
@@ -437,6 +532,14 @@ export function AvatarRig({
 
     root.position.set(currentPos.current.x, currentPos.current.y, currentPos.current.z);
     root.rotation.y = currentYaw.current;
+
+    if (effectiveMode === 'local') {
+      localAvatarLive.x = currentPos.current.x;
+      localAvatarLive.y = currentPos.current.y;
+      localAvatarLive.z = currentPos.current.z;
+      localAvatarLive.isWalking = isWalking;
+      localAvatarLive.sceneLocation = sceneLocationRef.current;
+    }
 
     const targetSeatBlend = isSeated ? 1 : 0;
     seatBlendRef.current += (targetSeatBlend - seatBlendRef.current) * Math.min(1, delta * 10);
@@ -666,12 +769,40 @@ export function AvatarRig({
       } else if (isShareTea) {
         rightArmRef.current.rotation.x = -0.82 + Math.sin(t * 8) * 0.12;
         rightArmRef.current.rotation.z = -0.26;
+      } else if (isFishingAtPier && cheerLift === 0) {
+        const biteTug =
+          fishingPhaseRef.current === 'biting'
+            ? Math.sin(t * 18) * 0.22
+            : fishingPhaseRef.current === 'caught'
+              ? -0.35
+              : Math.sin(t * 2.5) * 0.04;
+        rightArmRef.current.rotation.x = -0.78 + biteTug;
+        rightArmRef.current.rotation.z = -0.22;
       } else if (isHoldingSnack && cheerLift === 0) {
         rightArmRef.current.rotation.x = -0.58 * seatBlend;
         rightArmRef.current.rotation.z = THREE.MathUtils.lerp(-0.42, -0.22, seatBlend);
       } else {
         rightArmRef.current.rotation.x = limbSwing * 0.7;
         rightArmRef.current.rotation.z = -0.42 - cheerLift;
+      }
+    }
+
+    if (shadowRef.current) {
+      shadowRef.current.visible = !(isSoaking && seatBlend > 0.6);
+    }
+    if (snackGroupRef.current) {
+      snackGroupRef.current.visible = isSeated && seatBlend > 0.55;
+    }
+    if (fishingRodRef.current) {
+      fishingRodRef.current.visible = isFishingAtPier;
+      if (isFishingAtPier) {
+        const rodBounce =
+          fishingPhaseRef.current === 'biting'
+            ? Math.sin(t * 18) * 0.18
+            : fishingPhaseRef.current === 'caught'
+              ? -0.32
+              : Math.sin(t * 2.5) * 0.035;
+        fishingRodRef.current.rotation.x = 0.42 + rodBounce;
       }
     }
 
@@ -764,11 +895,11 @@ export function AvatarRig({
 
   return (
     <group ref={rootRef} position={initialPos}>
-      {/* Lightweight blob shadow on the ground (hidden while soaking in hot spring) */}
+      {/* Lightweight blob shadow on the ground (hidden only once soaking in hot spring) */}
       <mesh
+        ref={shadowRef}
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.02, 0]}
-        visible={activeSitSpot?.prop !== 'soak'}
       >
         <circleGeometry args={[0.42, 20]} />
         <meshBasicMaterial color="#7C5E72" transparent opacity={0.18} depthWrite={false} />
@@ -1069,9 +1200,30 @@ export function AvatarRig({
           </mesh>
         </group>
 
-        {/* Held cozy teacup or berry snack when seated at a tea/picnic spot */}
-        {activeSitSpot?.prop === 'tea' && <HeldTeaCupMesh />}
-        {activeSitSpot?.prop === 'berry' && <HeldBerrySnackMesh />}
+        {/* Held cozy teacup or berry snack (shown smoothly once seated at a tea/picnic spot) */}
+        <group ref={snackGroupRef} visible={false}>
+          {activeSitSpot?.prop === 'tea' && <HeldTeaCupMesh />}
+          {activeSitSpot?.prop === 'berry' && <HeldBerrySnackMesh />}
+        </group>
+
+        {/* Cute Pastel Bamboo Fishing Rod (shown once avatar arrives on the pier!) */}
+        <group ref={fishingRodRef} position={[0.24, 0.44, 0.2]} visible={false}>
+          {/* Handle grip */}
+          <mesh position={[0, 0.08, 0.06]} rotation={[0.55, 0, 0]}>
+            <cylinderGeometry args={[0.018, 0.022, 0.2, 8]} />
+            <meshStandardMaterial color="#D65A8A" roughness={0.34} />
+          </mesh>
+          {/* Tapered bamboo rod shaft */}
+          <mesh position={[0, 0.42, 0.34]} rotation={[0.55, 0, 0]}>
+            <cylinderGeometry args={[0.008, 0.016, 0.88, 8]} />
+            <meshStandardMaterial color="#E5C08D" roughness={0.38} />
+          </mesh>
+          {/* Golden rod tip ring */}
+          <mesh position={[0, 0.78, 0.62]}>
+            <sphereGeometry args={[0.018, 8, 8]} />
+            <meshStandardMaterial color="#FFE17A" roughness={0.22} />
+          </mesh>
+        </group>
 
         {/* Fluffy tail (round teddy tail for bear, cloud puff tail for pup) */}
         <mesh ref={tailRef} position={[0, 0.28, -0.32]} scale={[1, 0.95, 1]}>

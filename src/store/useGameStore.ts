@@ -2788,7 +2788,10 @@ export const useGameStore = create<GameStore>((set, get) => {
       );
     },
 
-    setMailboxOpen: (open) =>
+    setMailboxOpen: (open) => {
+      const state = get();
+      const shouldWalk = open && state.sceneLocation === 'island';
+      const mailboxSpot: [number, number, number] = [-0.38, 0, -0.82];
       set({
         mailboxOpen: open,
         ...(open
@@ -2801,9 +2804,14 @@ export const useGameStore = create<GameStore>((set, get) => {
               photoMode: false,
               outdoorDecorOpen: false,
               mysteryModalOpen: false,
+              ...(shouldWalk ? { avatarTarget: mailboxSpot, localSitSpot: null, walkMarker: null } : {}),
             }
           : {}),
-      }),
+      });
+      if (shouldWalk) {
+        publishLocalHangout({ position: mailboxSpot, sitSpot: null }, true);
+      }
+    },
 
     sendPartnerMail: (input) => {
       const state = get();
@@ -3103,16 +3111,27 @@ export const useGameStore = create<GameStore>((set, get) => {
         description: `Freshly foraged from ${spot.name} on the island.`,
       });
 
+      // Walk smoothly over beside the forage spot
+      const [fx, , fz] = spot.position;
+      const dist = Math.hypot(fx, fz);
+      const scale = dist > 0.45 ? (dist - 0.35) / dist : 1;
+      const walkTarget: [number, number, number] = [fx * scale, 0, fz * scale];
+
       set({
         stars: nextStars,
         pearls: nextPearls,
         bagItems: nextBag,
         worldState: nextWorldState,
+        avatarTarget: walkTarget,
+        localSitSpot: null,
+        walkMarker: null,
         celebrateNonce: state.celebrateNonce + 1,
         confettiNonce: state.confettiNonce + 1,
         updatedAt: Date.now(),
         toast: pushToast(`Foraged ${spot.emoji} ${spot.name}!`, spot.starReward, spot.pearlReward),
       });
+
+      publishLocalHangout({ position: walkTarget, sitSpot: null }, true);
 
       syncPlayerPatchWithRollback(
         {
@@ -3369,15 +3388,25 @@ export const useGameStore = create<GameStore>((set, get) => {
         treatsCraftedCount: state.worldState.treatsCraftedCount + 1,
       };
 
+      const cafeTarget: [number, number, number] | null =
+        state.sceneLocation === 'island' && state.worldState.unlockedIslets.includes('cafe-deck')
+          ? [-7.92, 0, 3.68]
+          : null;
+
       set({
         stars: nextStars,
         pearls: nextPearls,
         bagItems: nextBag,
         worldState: nextWorldState,
+        ...(cafeTarget ? { avatarTarget: cafeTarget, localSitSpot: null, walkMarker: null } : {}),
         celebrateNonce: state.celebrateNonce + 1,
         updatedAt: Date.now(),
         toast: pushToast(`Crafted ${recipe.emoji} ${recipe.name}!`, undefined, recipe.pearlReward),
       });
+
+      if (cafeTarget) {
+        publishLocalHangout({ position: cafeTarget, sitSpot: null }, true);
+      }
 
       syncPlayerPatchWithRollback(
         {
@@ -3396,9 +3425,19 @@ export const useGameStore = create<GameStore>((set, get) => {
       const state = get();
       const needsExitCottage = state.sceneLocation === 'cottage';
       const nextSceneLocation: SceneLocation = needsExitCottage ? 'island' : state.sceneLocation;
+      let pierTarget: [number, number, number] = [3.62, -0.06, 7.05];
+      if (nextSceneLocation === 'mystery') {
+        const layout = generateMysteryIsland(
+          state.worldState.mysteryIsland.seed,
+          state.worldState.mysteryIsland.biome
+        );
+        pierTarget = [layout.pierPos[0], -0.06, layout.pierPos[2] + 0.55];
+      }
       set({
         sceneLocation: nextSceneLocation,
         activeTab: 'explore',
+        avatarTarget: pierTarget,
+        walkMarker: null,
         localSitSpot: null,
         settingsOpen: false,
         islandPickerOpen: false,
@@ -3416,9 +3455,10 @@ export const useGameStore = create<GameStore>((set, get) => {
           coopBonus: false,
         },
       });
-      if (needsExitCottage || state.localSitSpot) {
-        publishLocalHangout({ sceneLocation: nextSceneLocation, sitSpot: null }, true);
-      }
+      publishLocalHangout(
+        { sceneLocation: nextSceneLocation, position: pierTarget, sitSpot: null },
+        true
+      );
     },
 
     setFishingPhase: (phase) => {
@@ -3579,7 +3619,10 @@ export const useGameStore = create<GameStore>((set, get) => {
       set({ timeOfDayMode: mode });
     },
 
-    setGardenOpen: (open) =>
+    setGardenOpen: (open) => {
+      const state = get();
+      const shouldWalk = open && state.sceneLocation === 'island';
+      const gardenSpot: [number, number, number] = [-2.12, 0, 0.92];
       set({
         gardenOpen: open,
         ...(open
@@ -3594,9 +3637,14 @@ export const useGameStore = create<GameStore>((set, get) => {
               decorateMode: false,
               outdoorDecorOpen: false,
               mysteryModalOpen: false,
+              ...(shouldWalk ? { avatarTarget: gardenSpot, localSitSpot: null, walkMarker: null } : {}),
             }
           : {}),
-      }),
+      });
+      if (shouldWalk) {
+        publishLocalHangout({ position: gardenSpot, sitSpot: null }, true);
+      }
+    },
 
     setCafeOpen: (open) =>
       set({
@@ -3997,16 +4045,23 @@ export const useGameStore = create<GameStore>((set, get) => {
         },
       };
 
+      const walkTarget: [number, number, number] = [spot.x * 0.92, 0, spot.z * 0.92];
+
       set({
         stars: nextStars,
         pearls: nextPearls,
         bagItems: nextBag,
         worldState: nextWorldState,
+        avatarTarget: walkTarget,
+        localSitSpot: null,
+        walkMarker: null,
         celebrateNonce: state.celebrateNonce + 1,
         confettiNonce: state.confettiNonce + 1,
         updatedAt: Date.now(),
         toast: pushToast(`Foraged ${spot.emoji} ${spot.name}!`, starReward, pearlReward),
       });
+
+      publishLocalHangout({ position: walkTarget, sitSpot: null }, true);
 
       syncPlayerPatchWithRollback(
         {
@@ -4053,11 +4108,21 @@ export const useGameStore = create<GameStore>((set, get) => {
         },
       };
 
+      const layout = generateMysteryIsland(mystery.seed, mystery.biome);
+      const chestWalkTarget: [number, number, number] = [
+        layout.chestPos[0] * 0.85,
+        0,
+        layout.chestPos[2] * 0.85,
+      ];
+
       set({
         stars: nextStars,
         pearls: nextPearls,
         bagItems: nextBag,
         worldState: nextWorldState,
+        avatarTarget: chestWalkTarget,
+        localSitSpot: null,
+        walkMarker: null,
         celebrateNonce: state.celebrateNonce + 1,
         confettiNonce: state.confettiNonce + 1,
         updatedAt: Date.now(),
@@ -4067,6 +4132,8 @@ export const useGameStore = create<GameStore>((set, get) => {
           pearlReward
         ),
       });
+
+      publishLocalHangout({ position: chestWalkTarget, sitSpot: null }, true);
 
       syncPlayerPatchWithRollback(
         {

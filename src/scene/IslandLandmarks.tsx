@@ -1,7 +1,9 @@
 import { useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
+import { useGameStore } from '../store/useGameStore';
 import type { IslandId, IslandPalette } from '../types/game';
+import { playCozyChime } from '../utils/sound';
 
 export interface IslandHillDef {
   position: [number, number, number];
@@ -232,6 +234,25 @@ export function IslandLandmarks({
 function LilyPadPond({ islandId, palette }: { islandId: IslandId; palette: IslandPalette }) {
   const rippleRef = useRef<THREE.Mesh>(null);
   const padsRef = useRef<THREE.Group>(null);
+  const downPosRef = useRef<{ x: number; y: number } | null>(null);
+  const sitAtSpot = useGameStore((s) => s.sitAtSpot);
+  const soundEnabled = useGameStore((s) => s.soundEnabled);
+
+  const handlePondPointerDown = (e: ThreeEvent<PointerEvent>) => {
+    downPosRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handlePondTap = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (
+      downPosRef.current &&
+      Math.hypot(e.clientX - downPosRef.current.x, e.clientY - downPosRef.current.y) > 10
+    ) {
+      return;
+    }
+    playCozyChime(soundEnabled);
+    sitAtSpot('bridge');
+  };
 
   const pondWaterColor =
     islandId === 'starlight-lagoon'
@@ -299,7 +320,11 @@ function LilyPadPond({ islandId, palette }: { islandId: IslandId; palette: Islan
   }, []);
 
   return (
-    <group position={[3.45, 0.02, 2.05]}>
+    <group
+      position={[3.45, 0.02, 2.05]}
+      onPointerDown={handlePondPointerDown}
+      onClick={handlePondTap}
+    >
       {/* Soft recessed pond bed ring */}
       <mesh position={[0, 0.008, 0]}>
         <cylinderGeometry args={[1.16, 1.2, 0.018, 32]} />

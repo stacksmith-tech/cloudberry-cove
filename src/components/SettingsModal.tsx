@@ -62,6 +62,7 @@ export function SettingsModal() {
   const setTimeOfDayMode = useGameStore((s) => s.setTimeOfDayMode);
   const setWeatherMode = useGameStore((s) => s.setWeatherMode);
   const setPhotoMode = useGameStore((s) => s.setPhotoMode);
+  const setOutdoorDecorOpen = useGameStore((s) => s.setOutdoorDecorOpen);
   const setViewMode = useGameStore((s) => s.setViewMode);
   const signOut = useGameStore((s) => s.signOut);
   const resetAllProgress = useGameStore((s) => s.resetAllProgress);
@@ -135,6 +136,24 @@ export function SettingsModal() {
             </span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
           </button>
+
+          {/* Outdoor Yard Decorating Shortcut (on Home Island) */}
+          {sceneLocation === 'island' && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setOutdoorDecorOpen(true);
+              }}
+              className="font-display flex w-full items-center justify-between rounded-full border border-[#D4EFE2] bg-[#F2FBF6] px-4 py-2 text-xs font-bold text-[#2F7556] transition hover:bg-[#E4F7ED] active:scale-[0.98]"
+            >
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true">🌳</span>
+                <span>Decorate Island Yard</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          )}
 
           {/* Sky & Weather Card */}
           <div className="flex flex-col gap-2 rounded-2xl border border-[#F4E3EC] bg-[#FFF8FA] p-2.5">

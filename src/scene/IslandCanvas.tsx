@@ -8,6 +8,7 @@ import { MYSTERY_BIOMES } from '../data/mysteryIslandGen';
 import { useGameStore } from '../store/useGameStore';
 import type { IslandPalette, SpeechBubbleState, TimeOfDay } from '../types/game';
 import { AvatarRig } from './AvatarRig';
+import { localAvatarLive } from './avatarLivePos';
 import { CottageInterior } from './CottageInterior';
 import { IslandWorld } from './IslandWorld';
 import { MysteryIslandScene } from './MysteryIslandScene';
@@ -95,6 +96,12 @@ function IslandOrbitControls() {
   const { camera } = useThree();
   const unlockedIslets = useGameStore((s) => s.worldState.unlockedIslets);
   const cameraResetNonce = useGameStore((s) => s.cameraResetNonce);
+  const avatarTarget = useGameStore((s) => s.avatarTarget);
+  const localSitSpot = useGameStore((s) => s.localSitSpot);
+
+  const isInteractingRef = useRef(false);
+  const userPannedAwayRef = useRef(false);
+  const interactionStartTargetRef = useRef(new THREE.Vector3());
 
   const hotSpringUnlocked = unlockedIslets.includes('hot-spring');
   const cafeUnlocked = unlockedIslets.includes('cafe-deck');
@@ -103,7 +110,13 @@ function IslandOrbitControls() {
   const anyIsletUnlocked = hotSpringUnlocked || cafeUnlocked || northUnlocked || westUnlocked;
   const maxDist = anyIsletUnlocked ? 17.2 : 13.8;
 
+  // Resume gentle soft-follow whenever the player starts walking to a new spot or sits down
   useEffect(() => {
+    userPannedAwayRef.current = false;
+  }, [avatarTarget, localSitSpot]);
+
+  useEffect(() => {
+    userPannedAwayRef.current = false;
     camera.position.set(0.35, 6.7, 11.6);
     const controls = controlsRef.current;
     if (controls) {
@@ -112,14 +125,41 @@ function IslandOrbitControls() {
     }
   }, [camera, cameraResetNonce]);
 
-  useFrame(() => {
+  useFrame((_, rawDelta) => {
     const controls = controlsRef.current;
     if (!controls) return;
+    const delta = Math.min(rawDelta, 0.05);
 
     const minX = westUnlocked ? -9.4 : cafeUnlocked ? -8.4 : -4.4;
     const maxX = hotSpringUnlocked ? 8.6 : 4.4;
     const minZ = northUnlocked ? -8.6 : -4.2;
     const maxZ = cafeUnlocked ? 6.2 : 5.2;
+
+    // Gentle Animal-Crossing-style soft-follow camera:
+    // Glides smoothly to keep the walking character centered while preserving zoom & orbit angle!
+    if (
+      !isInteractingRef.current &&
+      !userPannedAwayRef.current &&
+      localAvatarLive.sceneLocation === 'island'
+    ) {
+      const desiredX = THREE.MathUtils.clamp(localAvatarLive.x * 0.85, minX, maxX);
+      const desiredY = THREE.MathUtils.clamp(0.45 + localAvatarLive.y * 0.7, 0.3, 1.1);
+      const desiredZ = THREE.MathUtils.clamp(localAvatarLive.z * 0.82 - 0.55, minZ, maxZ);
+
+      const followAlpha = 1 - Math.exp(-(localAvatarLive.isWalking ? 3.8 : 2.6) * delta);
+      const stepX = (desiredX - controls.target.x) * followAlpha;
+      const stepY = (desiredY - controls.target.y) * followAlpha;
+      const stepZ = (desiredZ - controls.target.z) * followAlpha;
+
+      if (Math.abs(stepX) > 0.0005 || Math.abs(stepY) > 0.0005 || Math.abs(stepZ) > 0.0005) {
+        controls.target.x += stepX;
+        controls.target.y += stepY;
+        controls.target.z += stepZ;
+        camera.position.x += stepX;
+        camera.position.y += stepY;
+        camera.position.z += stepZ;
+      }
+    }
 
     const prevX = controls.target.x;
     const prevY = controls.target.y;
@@ -163,15 +203,33 @@ function IslandOrbitControls() {
       makeDefault
       target={[0, 0.45, -0.25]}
       enableDamping
-      dampingFactor={0.075}
-      rotateSpeed={0.65}
-      panSpeed={0.52}
-      zoomSpeed={0.65}
+      dampingFactor={0.085}
+      rotateSpeed={0.55}
+      panSpeed={0.5}
+      zoomSpeed={0.62}
       minDistance={5.4}
       maxDistance={maxDist}
       minPolarAngle={Math.PI * 0.2}
-      maxPolarAngle={Math.PI * 0.43}
+      maxPolarAngle={Math.PI * 0.42}
       enablePan
+      onStart={() => {
+        isInteractingRef.current = true;
+        if (controlsRef.current) {
+          interactionStartTargetRef.current.copy(controlsRef.current.target);
+        }
+      }}
+      onEnd={() => {
+        isInteractingRef.current = false;
+        if (controlsRef.current) {
+          const pannedDist = interactionStartTargetRef.current.distanceTo(
+            controlsRef.current.target
+          );
+          if (pannedDist > 0.35) {
+            // Player intentionally panned to inspect part of the island; hold until next walk
+            userPannedAwayRef.current = true;
+          }
+        }
+      }}
     />
   );
 }
@@ -185,9 +243,9 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
     // Frame the entire cutaway dollhouse cleanly on 390x844 mobile portrait
     // Normal mode: centered between TopHud and bottom card; Decorate mode: lifted above CottageDecorSheet
     if (decorateMode) {
-      camera.position.set(7.7, 6.2, 12.3);
+      camera.position.set(8.0, 6.5, 12.8);
     } else {
-      camera.position.set(7.4, 7.85, 11.8);
+      camera.position.set(7.9, 8.1, 12.6);
     }
     const controls = controlsRef.current;
     if (controls) {
@@ -233,7 +291,7 @@ function CottageOrbitControls({ decorateMode }: { decorateMode: boolean }) {
       panSpeed={0.45}
       zoomSpeed={0.65}
       minDistance={5.6}
-      maxDistance={15.2}
+      maxDistance={17.6}
       minPolarAngle={Math.PI * 0.2}
       maxPolarAngle={Math.PI * 0.41}
       minAzimuthAngle={0.12}
@@ -248,9 +306,19 @@ function MysteryOrbitControls() {
   const { camera } = useThree();
   const cameraResetNonce = useGameStore((s) => s.cameraResetNonce);
   const mysterySeed = useGameStore((s) => s.worldState.mysteryIsland.seed);
+  const avatarTarget = useGameStore((s) => s.avatarTarget);
   const maxDist = 15.5;
 
+  const isInteractingRef = useRef(false);
+  const userPannedAwayRef = useRef(false);
+  const interactionStartTargetRef = useRef(new THREE.Vector3());
+
   useEffect(() => {
+    userPannedAwayRef.current = false;
+  }, [avatarTarget]);
+
+  useEffect(() => {
+    userPannedAwayRef.current = false;
     camera.position.set(0.4, 6.9, 12.2);
     const controls = controlsRef.current;
     if (controls) {
@@ -259,9 +327,34 @@ function MysteryOrbitControls() {
     }
   }, [camera, cameraResetNonce, mysterySeed]);
 
-  useFrame(() => {
+  useFrame((_, rawDelta) => {
     const controls = controlsRef.current;
     if (!controls) return;
+    const delta = Math.min(rawDelta, 0.05);
+
+    if (
+      !isInteractingRef.current &&
+      !userPannedAwayRef.current &&
+      localAvatarLive.sceneLocation === 'mystery'
+    ) {
+      const desiredX = THREE.MathUtils.clamp(localAvatarLive.x * 0.85, -6.5, 6.5);
+      const desiredY = THREE.MathUtils.clamp(0.45 + localAvatarLive.y * 0.6, 0.3, 1.1);
+      const desiredZ = THREE.MathUtils.clamp(localAvatarLive.z * 0.85 - 0.35, -6.5, 6.5);
+
+      const followAlpha = 1 - Math.exp(-(localAvatarLive.isWalking ? 3.8 : 2.6) * delta);
+      const stepX = (desiredX - controls.target.x) * followAlpha;
+      const stepY = (desiredY - controls.target.y) * followAlpha;
+      const stepZ = (desiredZ - controls.target.z) * followAlpha;
+
+      if (Math.abs(stepX) > 0.0005 || Math.abs(stepY) > 0.0005 || Math.abs(stepZ) > 0.0005) {
+        controls.target.x += stepX;
+        controls.target.y += stepY;
+        controls.target.z += stepZ;
+        camera.position.x += stepX;
+        camera.position.y += stepY;
+        camera.position.z += stepZ;
+      }
+    }
 
     const prevX = controls.target.x;
     const prevY = controls.target.y;
@@ -303,15 +396,32 @@ function MysteryOrbitControls() {
       makeDefault
       target={[0, 0.45, 0.25]}
       enableDamping
-      dampingFactor={0.075}
-      rotateSpeed={0.65}
-      panSpeed={0.52}
-      zoomSpeed={0.65}
+      dampingFactor={0.085}
+      rotateSpeed={0.55}
+      panSpeed={0.5}
+      zoomSpeed={0.62}
       minDistance={5.4}
       maxDistance={maxDist}
       minPolarAngle={Math.PI * 0.2}
-      maxPolarAngle={Math.PI * 0.43}
+      maxPolarAngle={Math.PI * 0.42}
       enablePan
+      onStart={() => {
+        isInteractingRef.current = true;
+        if (controlsRef.current) {
+          interactionStartTargetRef.current.copy(controlsRef.current.target);
+        }
+      }}
+      onEnd={() => {
+        isInteractingRef.current = false;
+        if (controlsRef.current) {
+          const pannedDist = interactionStartTargetRef.current.distanceTo(
+            controlsRef.current.target
+          );
+          if (pannedDist > 0.35) {
+            userPannedAwayRef.current = true;
+          }
+        }
+      }}
     />
   );
 }
